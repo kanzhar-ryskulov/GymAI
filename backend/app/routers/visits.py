@@ -31,10 +31,11 @@ def list_visits(
 
 
 @router.post("", response_model=VisitRead, status_code=status.HTTP_201_CREATED)
-def record_visit(payload: VisitCreate, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+def record_visit(payload: VisitCreate, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
     if db.get(Client, payload.client_id) is None:
         raise HTTPException(status_code=404, detail="Client not found")
-    visit = Visit(client_id=payload.client_id, duration_minutes=payload.duration_minutes, visited_at=payload.visited_at or datetime.now())
+    visit = Visit(client_id=payload.client_id, duration_minutes=payload.duration_minutes,
+                  visited_at=payload.visited_at or datetime.now(), created_by=admin.id)
     db.add(visit)
     db.commit()
     db.refresh(visit)

@@ -1,6 +1,6 @@
 from datetime import date, datetime
 
-from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -70,20 +70,27 @@ class Payment(Base):
 
 class Visit(Base):
     __tablename__ = "visits"
+    __table_args__ = (CheckConstraint("duration_minutes > 0", name="ck_visits_duration_positive"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     client_id: Mapped[int] = mapped_column(ForeignKey("clients.id", ondelete="CASCADE"), index=True)
     visited_at: Mapped[datetime] = mapped_column(DateTime, index=True)
     duration_minutes: Mapped[int] = mapped_column(Integer)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
 
 
 class BodyMetric(Base):
     __tablename__ = "body_metrics"
+    __table_args__ = (
+        CheckConstraint("weight_kg > 0", name="ck_body_metrics_weight_positive"),
+        CheckConstraint("body_fat_percent IS NULL OR (body_fat_percent >= 0 AND body_fat_percent <= 100)", name="ck_body_metrics_body_fat_percent_range"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     client_id: Mapped[int] = mapped_column(ForeignKey("clients.id", ondelete="CASCADE"), index=True)
     measured_at: Mapped[date] = mapped_column(Date, index=True)
     weight_kg: Mapped[float] = mapped_column(Float)
+    body_fat_percent: Mapped[float | None] = mapped_column(Float, nullable=True)
 
 
 class Task(Base):

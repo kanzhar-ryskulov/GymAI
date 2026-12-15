@@ -54,6 +54,7 @@ class VisitRead(BaseModel):
     client_id: int
     visited_at: datetime
     duration_minutes: int
+    created_by: int | None
 
 
 class TaskCreate(BaseModel):
@@ -76,6 +77,7 @@ class TaskRead(BaseModel):
 class BodyMetricCreate(BaseModel):
     measured_at: date
     weight_kg: float = Field(gt=20, le=400)
+    body_fat_percent: float | None = Field(default=None, ge=0, le=100)
 
 
 class BodyMetricRead(BaseModel):
@@ -85,3 +87,4 @@ class BodyMetricRead(BaseModel):
     client_id: int
     measured_at: date
     weight_kg: float
+    body_fat_percent: float | None

@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, inspect
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 
@@ -36,3 +36,37 @@ def create_tables() -> None:
     from app import models  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
+    if DATABASE_URL.startswith("sqlite"):
+        _migrate_legacy_sqlite()
+
+
+def _migrate_legacy_sqlite() -> None:
+    """Add API-08 fields to local databases created before these models existed."""
+    with engine.begin() as connection:
+        visit_columns = {column["name"] for column in inspect(connection).get_columns("visits")}
+        metric_columns = {column["name"] for column in inspect(connection).get_columns("body_metrics")}
+        if "created_by" not in visit_columns:
+            connection.exec_driver_sql("ALTER TABLE visits ADD COLUMN created_by INTEGER REFERENCES users(id) ON DELETE SET NULL")
+        if "body_fat_percent" not in metric_columns:
+            connection.exec_driver_sql("ALTER TABLE body_metrics ADD COLUMN body_fat_percent FLOAT")
+
+        connection.exec_driver_sql("""
+            CREATE TRIGGER IF NOT EXISTS visits_duration_positive_insert
+            BEFORE INSERT ON visits WHEN NEW.duration_minutes <= 0
+            BEGIN SELECT RAISE(ABORT, 'duration_minutes must be positive'); END
+        """)
+        connection.exec_driver_sql("""
+            CREATE TRIGGER IF NOT EXISTS visits_duration_positive_update
+            BEFORE UPDATE OF duration_minutes ON visits WHEN NEW.duration_minutes <= 0
+            BEGIN SELECT RAISE(ABORT, 'duration_minutes must be positive'); END
+        """)
+        connection.exec_driver_sql("""
+            CREATE TRIGGER IF NOT EXISTS body_metrics_weight_positive_insert
+            BEFORE INSERT ON body_metrics WHEN NEW.weight_kg <= 0
+            BEGIN SELECT RAISE(ABORT, 'weight_kg must be positive'); END
+        """)
+        connection.exec_driver_sql("""
+            CREATE TRIGGER IF NOT EXISTS body_metrics_weight_positive_update
+            BEFORE UPDATE OF weight_kg ON body_metrics WHEN NEW.weight_kg <= 0
+            BEGIN SELECT RAISE(ABORT, 'weight_kg must be positive'); END
+        """)
