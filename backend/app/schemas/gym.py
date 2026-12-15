@@ -1,0 +1,87 @@
+from datetime import date, datetime
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class MembershipTypeCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=80)
+    duration_days: int = Field(ge=1, le=3650)
+    price: float = Field(gt=0)
+
+
+class MembershipTypeRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    duration_days: int
+    price: float
+
+
+class MembershipRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    client_id: int
+    membership_type_id: int
+    start_date: date
+    end_date: date
+    status: str
+    renewed: bool
+
+
+class PaymentRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    client_id: int
+    membership_id: int | None
+    amount: float
+    paid_at: datetime
+    description: str
+
+
+class VisitCreate(BaseModel):
+    client_id: int
+    duration_minutes: int = Field(default=60, ge=1, le=600)
+    visited_at: datetime | None = None
+
+
+class VisitRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    client_id: int
+    visited_at: datetime
+    duration_minutes: int
+
+
+class TaskCreate(BaseModel):
+    client_id: int
+    description: str = Field(min_length=2, max_length=2000)
+    week_start: date
+
+
+class TaskRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    client_id: int
+    description: str
+    week_start: date
+    completed: bool
+    completed_at: datetime | None
+
+
+class BodyMetricCreate(BaseModel):
+    measured_at: date
+    weight_kg: float = Field(gt=20, le=400)
+
+
+class BodyMetricRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    client_id: int
+    measured_at: date
+    weight_kg: float
