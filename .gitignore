@@ -19,6 +19,7 @@ dist/
 *.sqlite3
 *.db
 data/generated/
+backend/data/generated/
 ml/artifacts/
 
 # Editors and OS

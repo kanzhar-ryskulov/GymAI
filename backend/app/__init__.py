@@ -1,0 +1,1 @@
+"""GymAI API application."""
