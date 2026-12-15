@@ -59,7 +59,10 @@ class VisitRead(BaseModel):
 
 class TaskCreate(BaseModel):
     client_id: int
+    program_id: int
+    title: str | None = Field(default=None, min_length=2, max_length=160)
     description: str = Field(min_length=2, max_length=2000)
+    week_number: int = Field(default=1, ge=1)
     week_start: date
 
 
@@ -68,8 +71,12 @@ class TaskRead(BaseModel):
 
     id: int
     client_id: int
+    program_id: int
+    title: str
     description: str
+    week_number: int
     week_start: date
+    is_completed: bool
     completed: bool
     completed_at: datetime | None
 

@@ -21,9 +21,14 @@ from app.models import (  # noqa: E402
     Membership,
     MembershipType,
     Payment,
+    Program,
     Task,
     User,
     Visit,
+    WorkoutDay,
+    WorkoutItem,
+    MealPlan,
+    Exercise,
 )
 
 SEED = 20261215
@@ -58,7 +63,8 @@ def build_dataset(client_count: int, seed: int) -> None:
     create_tables()
     session = SessionLocal()
     try:
-        for model in (Task, BodyMetric, Visit, Payment, Membership, Client, User, MembershipType):
+        for model in (Task, MealPlan, WorkoutItem, WorkoutDay, Program, Exercise,
+                      BodyMetric, Visit, Payment, Membership, Client, User, MembershipType):
             session.execute(delete(model))
         session.flush()
 
@@ -87,6 +93,12 @@ def build_dataset(client_count: int, seed: int) -> None:
             clients.append(client)
         session.add_all(users)
         session.flush()
+
+        programs = [Program(client_id=client.id, name="Personal training plan", goal=client.goal,
+                            fitness_level=client.level, version=1, is_active=True) for client in clients]
+        session.add_all(programs)
+        session.flush()
+        program_by_client = {program.client_id: program.id for program in programs}
 
         memberships, payments, visits, metrics, tasks = [], [], [], [], []
         window_start = add_months(AS_OF, -MONTHS)
@@ -145,8 +157,9 @@ def build_dataset(client_count: int, seed: int) -> None:
             for week in range(8):
                 week_start = AS_OF - timedelta(days=AS_OF.weekday() + 7 * week)
                 completed = rng.random() < min(0.92, 0.28 + attendance * 0.72)
-                tasks.append(Task(client_id=client.id, description=rng.choice(["Complete a workout", "Log body weight", "Reach daily step goal"]),
-                                  week_start=week_start, completed=completed,
+                description = rng.choice(["Complete a workout", "Log body weight", "Reach daily step goal"])
+                tasks.append(Task(client_id=client.id, program_id=program_by_client[client.id], title=description, description=description,
+                                  week_number=week + 1, week_start=week_start, completed=completed,
                                   completed_at=datetime.combine(week_start + timedelta(days=rng.randrange(7)), datetime.min.time()) if completed else None))
 
             if idx % 100 == 0:

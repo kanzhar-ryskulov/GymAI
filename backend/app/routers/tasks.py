@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import get_current_client, require_admin
-from app.models import Client, Task, User
+from app.models import Client, Program, Task, User
 from app.schemas.gym import TaskCreate, TaskRead
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
@@ -18,9 +18,14 @@ def list_my_tasks(client: Client = Depends(get_current_client), db: Session = De
 
 @router.post("", response_model=TaskRead, status_code=status.HTTP_201_CREATED)
 def create_task(payload: TaskCreate, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    program = db.get(Program, payload.program_id)
     if db.get(Client, payload.client_id) is None:
         raise HTTPException(status_code=404, detail="Client not found")
-    task = Task(**payload.model_dump())
+    if program is None or program.client_id != payload.client_id:
+        raise HTTPException(status_code=404, detail="Program not found for this client")
+    values = payload.model_dump()
+    values["title"] = payload.title or payload.description[:160]
+    task = Task(**values)
     db.add(task)
     db.commit()
     db.refresh(task)

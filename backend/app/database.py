@@ -50,6 +50,31 @@ def _migrate_legacy_sqlite() -> None:
         if "body_fat_percent" not in metric_columns:
             connection.exec_driver_sql("ALTER TABLE body_metrics ADD COLUMN body_fat_percent FLOAT")
 
+        task_columns = {column["name"] for column in inspect(connection).get_columns("tasks")}
+        if "program_id" not in task_columns:
+            connection.exec_driver_sql("ALTER TABLE tasks ADD COLUMN program_id INTEGER REFERENCES programs(id) ON DELETE CASCADE")
+        if "title" not in task_columns:
+            connection.exec_driver_sql("ALTER TABLE tasks ADD COLUMN title TEXT NOT NULL DEFAULT ''")
+        if "week_number" not in task_columns:
+            connection.exec_driver_sql("ALTER TABLE tasks ADD COLUMN week_number INTEGER NOT NULL DEFAULT 1")
+        if "is_completed" not in task_columns:
+            connection.exec_driver_sql("ALTER TABLE tasks ADD COLUMN is_completed BOOLEAN NOT NULL DEFAULT 0")
+        connection.exec_driver_sql("UPDATE tasks SET title = substr(description, 1, 160) WHERE title = ''")
+        if "completed" in task_columns:
+            connection.exec_driver_sql("UPDATE tasks SET is_completed = completed")
+        connection.exec_driver_sql("""
+            INSERT INTO programs (client_id, name, goal, fitness_level, version, is_active, created_at)
+            SELECT DISTINCT clients.id, 'План тренировок', clients.goal, clients.level, 1, 1, CURRENT_TIMESTAMP
+            FROM clients
+            JOIN tasks ON tasks.client_id = clients.id AND tasks.program_id IS NULL
+            WHERE NOT EXISTS (SELECT 1 FROM programs WHERE programs.client_id = clients.id)
+        """)
+        connection.exec_driver_sql("""
+            UPDATE tasks SET program_id = (
+                SELECT programs.id FROM programs WHERE programs.client_id = tasks.client_id ORDER BY programs.id LIMIT 1
+            ) WHERE program_id IS NULL
+        """)
+
         connection.exec_driver_sql("""
             CREATE TRIGGER IF NOT EXISTS visits_duration_positive_insert
             BEFORE INSERT ON visits WHEN NEW.duration_minutes <= 0
@@ -69,4 +94,24 @@ def _migrate_legacy_sqlite() -> None:
             CREATE TRIGGER IF NOT EXISTS body_metrics_weight_positive_update
             BEFORE UPDATE OF weight_kg ON body_metrics WHEN NEW.weight_kg <= 0
             BEGIN SELECT RAISE(ABORT, 'weight_kg must be positive'); END
+        """)
+        connection.exec_driver_sql("""
+            CREATE TRIGGER IF NOT EXISTS tasks_week_number_positive_insert
+            BEFORE INSERT ON tasks WHEN NEW.week_number <= 0
+            BEGIN SELECT RAISE(ABORT, 'week_number must be positive'); END
+        """)
+        connection.exec_driver_sql("""
+            CREATE TRIGGER IF NOT EXISTS tasks_week_number_positive_update
+            BEFORE UPDATE OF week_number ON tasks WHEN NEW.week_number <= 0
+            BEGIN SELECT RAISE(ABORT, 'week_number must be positive'); END
+        """)
+        connection.exec_driver_sql("""
+            CREATE TRIGGER IF NOT EXISTS tasks_program_required_insert
+            BEFORE INSERT ON tasks WHEN NEW.program_id IS NULL
+            BEGIN SELECT RAISE(ABORT, 'program_id is required'); END
+        """)
+        connection.exec_driver_sql("""
+            CREATE TRIGGER IF NOT EXISTS tasks_program_required_update
+            BEFORE UPDATE OF program_id ON tasks WHEN NEW.program_id IS NULL
+            BEGIN SELECT RAISE(ABORT, 'program_id is required'); END
         """)

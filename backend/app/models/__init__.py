@@ -1,7 +1,7 @@
 from datetime import date, datetime
 
 from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, Float, ForeignKey, Integer, String, Text
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, synonym
 
 from app.database import Base
 
@@ -95,13 +95,38 @@ class BodyMetric(Base):
 
 class Task(Base):
     __tablename__ = "tasks"
+    __table_args__ = (CheckConstraint("week_number > 0", name="ck_tasks_week_number_positive"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     client_id: Mapped[int] = mapped_column(ForeignKey("clients.id", ondelete="CASCADE"), index=True)
+    program_id: Mapped[int] = mapped_column(ForeignKey("programs.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(160), default="Weekly task")
     description: Mapped[str] = mapped_column(Text)
-    week_start: Mapped[date] = mapped_column(Date, index=True)
-    completed: Mapped[bool] = mapped_column(Boolean, default=False)
+    week_number: Mapped[int] = mapped_column(Integer, default=1)
+    week_start: Mapped[date] = mapped_column(Date, default=date.today, index=True)
+    is_completed: Mapped[bool] = mapped_column(Boolean, default=False)
+    completed = synonym("is_completed")
     completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    program: Mapped["Program"] = relationship(back_populates="tasks")
+
+
+class MealPlan(Base):
+    __tablename__ = "meal_plans"
+    __table_args__ = (
+        CheckConstraint("calories > 0", name="ck_meal_plans_calories_positive"),
+        CheckConstraint("protein_grams >= 0", name="ck_meal_plans_protein_nonnegative"),
+        CheckConstraint("fat_grams >= 0", name="ck_meal_plans_fat_nonnegative"),
+        CheckConstraint("carbs_grams >= 0", name="ck_meal_plans_carbs_nonnegative"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    program_id: Mapped[int] = mapped_column(ForeignKey("programs.id", ondelete="CASCADE"), index=True)
+    calories: Mapped[int] = mapped_column(Integer)
+    protein_grams: Mapped[float] = mapped_column(Float)
+    fat_grams: Mapped[float] = mapped_column(Float)
+    carbs_grams: Mapped[float] = mapped_column(Float)
+    menu_example: Mapped[str] = mapped_column(Text)
+    program: Mapped["Program"] = relationship(back_populates="meal_plans")
 
 
 class Program(Base):
@@ -118,6 +143,8 @@ class Program(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     client: Mapped[Client] = relationship()
     workout_days: Mapped[list["WorkoutDay"]] = relationship(back_populates="program", cascade="all, delete-orphan")
+    meal_plans: Mapped[list["MealPlan"]] = relationship(back_populates="program", cascade="all, delete-orphan")
+    tasks: Mapped[list[Task]] = relationship(back_populates="program")
 
 
 class WorkoutDay(Base):
