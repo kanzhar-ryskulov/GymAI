@@ -27,3 +27,4 @@ ml/artifacts/
 .vscode/
 .DS_Store
 Thumbs.db
+docs/issues.json
