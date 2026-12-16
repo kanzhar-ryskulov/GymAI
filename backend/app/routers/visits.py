@@ -10,6 +10,7 @@ from app.schemas.gym import VisitCreate, VisitRead
 
 router = APIRouter(prefix="/visits", tags=["visits"])
 client_router = APIRouter(prefix="/client", tags=["client progress"])
+admin_router = APIRouter(prefix="/admin", tags=["admin visits"])
 
 
 @router.get("", response_model=list[VisitRead])
@@ -46,6 +47,41 @@ def list_my_visits(
     )
 
 
+@admin_router.get("/visits", response_model=list[VisitRead])
+def list_admin_visits(
+    client_id: int | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    query = db.query(Visit)
+    if client_id is not None:
+        query = query.filter(Visit.client_id == client_id)
+    return query.order_by(Visit.visited_at.desc(), Visit.id.desc()).offset(offset).limit(limit).all()
+
+
+@admin_router.get("/visits/{client_id}", response_model=list[VisitRead])
+def list_admin_client_visits(
+    client_id: int,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    if db.get(Client, client_id) is None:
+        raise HTTPException(status_code=404, detail="Client not found")
+    return (
+        db.query(Visit)
+        .filter(Visit.client_id == client_id)
+        .order_by(Visit.visited_at.desc(), Visit.id.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+
+
+@admin_router.post("/visits", response_model=VisitRead, status_code=status.HTTP_201_CREATED)
 @router.post("", response_model=VisitRead, status_code=status.HTTP_201_CREATED)
 def record_visit(payload: VisitCreate, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
     if db.get(Client, payload.client_id) is None:
