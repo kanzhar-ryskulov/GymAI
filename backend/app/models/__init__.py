@@ -41,6 +41,7 @@ class MembershipType(Base):
     name: Mapped[str] = mapped_column(String(80), unique=True)
     duration_days: Mapped[int] = mapped_column(Integer)
     price: Mapped[float] = mapped_column(Float)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
 
 class Membership(Base):
