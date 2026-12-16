@@ -4,6 +4,7 @@ from fastapi import FastAPI
 
 from app.database import create_tables
 from app.routers.auth import router as auth_router
+from app.routers.analytics_results import router as analytics_results_router
 from app.routers.body_metrics import router as body_metrics_router
 from app.routers.body_metrics import client_router as client_body_metrics_router
 from app.routers.clients import profile_router as client_profile_router
@@ -31,6 +32,7 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="GymAI API", version="0.1.0", lifespan=lifespan)
 app.include_router(health_router)
 app.include_router(auth_router)
+app.include_router(analytics_results_router)
 app.include_router(clients_router)
 app.include_router(admin_clients_router)
 app.include_router(dashboard_router)
