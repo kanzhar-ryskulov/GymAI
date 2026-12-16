@@ -1,12 +1,38 @@
 from datetime import date, datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class MembershipTypeCreate(BaseModel):
     name: str = Field(min_length=2, max_length=80)
     duration_days: int = Field(ge=1, le=3650)
-    price: float = Field(gt=0)
+    price: float = Field(gt=0, allow_inf_nan=False)
+    is_active: bool = True
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 2:
+            raise ValueError("Name must contain at least 2 non-whitespace characters")
+        return value
+
+
+class MembershipTypeUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=80)
+    duration_days: int | None = Field(default=None, ge=1, le=3650)
+    price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    is_active: bool | None = None
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        value = value.strip()
+        if len(value) < 2:
+            raise ValueError("Name must contain at least 2 non-whitespace characters")
+        return value
 
 
 class MembershipTypeRead(BaseModel):
@@ -16,6 +42,7 @@ class MembershipTypeRead(BaseModel):
     name: str
     duration_days: int
     price: float
+    is_active: bool
 
 
 class MembershipRead(BaseModel):

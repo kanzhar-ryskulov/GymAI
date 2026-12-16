@@ -1,26 +1,60 @@
 from datetime import date, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.dependencies import get_current_client, require_admin
+from app.dependencies import get_current_client, get_current_user, require_admin
 from app.models import Client, Membership, MembershipType, Payment, User
-from app.schemas.gym import MembershipRead, MembershipTypeCreate, MembershipTypeRead
+from app.schemas.gym import MembershipRead, MembershipTypeCreate, MembershipTypeRead, MembershipTypeUpdate
 
 router = APIRouter(tags=["memberships"])
 
 
 @router.get("/membership-types", response_model=list[MembershipTypeRead])
-def list_membership_types(db: Session = Depends(get_db)):
-    return db.query(MembershipType).order_by(MembershipType.duration_days).all()
+def list_membership_types(_: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return (
+        db.query(MembershipType)
+        .filter(MembershipType.is_active.is_(True))
+        .order_by(MembershipType.duration_days)
+        .all()
+    )
 
 
+@router.post("/admin/membership-types", response_model=MembershipTypeRead, status_code=status.HTTP_201_CREATED)
 @router.post("/membership-types", response_model=MembershipTypeRead, status_code=status.HTTP_201_CREATED)
 def create_membership_type(payload: MembershipTypeCreate, _: User = Depends(require_admin), db: Session = Depends(get_db)):
     membership_type = MembershipType(**payload.model_dump())
     db.add(membership_type)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="A membership type with this name already exists")
+    db.refresh(membership_type)
+    return membership_type
+
+
+@router.put("/admin/membership-types/{membership_type_id}", response_model=MembershipTypeRead)
+def update_membership_type(
+    membership_type_id: int,
+    payload: MembershipTypeUpdate,
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    membership_type = db.get(MembershipType, membership_type_id)
+    if membership_type is None:
+        raise HTTPException(status_code=404, detail="Membership type not found")
+    for field, value in payload.model_dump(exclude_unset=True).items():
+        if value is None:
+            continue
+        setattr(membership_type, field, value)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="A membership type with this name already exists")
     db.refresh(membership_type)
     return membership_type
 
