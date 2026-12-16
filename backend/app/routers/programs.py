@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.database import get_db
 from app.dependencies import get_current_client
 from app.models import (
+    BodyMetric,
     Client,
     Exercise,
     MealPlan,
@@ -13,7 +14,8 @@ from app.models import (
     WorkoutDay,
     WorkoutItem,
 )
-from app.schemas.program import ProgramRead
+from app.schemas.program import MealPlanRead, ProgramRead
+from app.services.nutrition import calculate_nutrition
 
 router = APIRouter(prefix="/client/program", tags=["client program"])
 
@@ -37,12 +39,6 @@ GOAL_NAMES = {
     "muscle_gain": "набор мышц",
     "endurance": "выносливость",
     "maintenance": "поддержание формы",
-}
-DAILY_CALORIES = {
-    "weight_loss": 1800,
-    "muscle_gain": 2300,
-    "endurance": 2100,
-    "maintenance": 2000,
 }
 DAY_EXERCISE_GROUPS = (
     ("Ноги и корпус", {"Ноги", "Ягодицы", "Кор"}),
@@ -104,6 +100,7 @@ def _exercises_for_day(client: Client, group_index: int) -> list[str]:
 
 
 def _create_program(client: Client, db: Session) -> Program:
+    nutrition = _calculate_client_nutrition(client, db)
     previous = db.query(Program).filter(Program.client_id == client.id).all()
     next_version = max((program.version for program in previous), default=0) + 1
     for program in previous:
@@ -147,13 +144,9 @@ def _create_program(client: Client, db: Session) -> Program:
                 rest_seconds=rest_seconds,
             ))
 
-    calories = DAILY_CALORIES.get(client.goal, DAILY_CALORIES["maintenance"])
     db.add(MealPlan(
         program_id=program.id,
-        calories=calories,
-        protein_grams=round(calories * 0.30 / 4, 1),
-        fat_grams=round(calories * 0.25 / 9, 1),
-        carbs_grams=round(calories * 0.45 / 4, 1),
+        **nutrition,
         menu_example=(
             "Пример на день: овсянка с йогуртом и фруктами; "
             "курица с гречкой и овощами; творог; рыба с картофелем и салатом."
@@ -161,6 +154,28 @@ def _create_program(client: Client, db: Session) -> Program:
     ))
     db.commit()
     return _program_query(db).filter(Program.id == program.id).one()
+
+
+def _calculate_client_nutrition(client: Client, db: Session) -> dict[str, int | float]:
+    latest_metric = (
+        db.query(BodyMetric)
+        .filter(BodyMetric.client_id == client.id, BodyMetric.measured_at <= datetime.now().date())
+        .order_by(BodyMetric.measured_at.desc(), BodyMetric.id.desc())
+        .first()
+    )
+    if latest_metric is None:
+        raise HTTPException(status_code=422, detail="Add a current body weight before generating a nutrition plan")
+    try:
+        return calculate_nutrition(
+            birth_date=client.birth_date,
+            gender=client.gender,
+            height_cm=client.height_cm,
+            weight_kg=latest_metric.weight_kg,
+            goal=client.goal,
+            days_per_week=client.days_per_week,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
 @router.get("", response_model=ProgramRead)
@@ -181,6 +196,39 @@ def generate_my_program(client: Client = Depends(get_current_client), db: Sessio
 @router.post("/recalculate", response_model=ProgramRead, status_code=status.HTTP_201_CREATED)
 def recalculate_my_program(client: Client = Depends(get_current_client), db: Session = Depends(get_db)):
     return _create_program(client, db)
+
+
+@router.post("/nutrition/recalculate", response_model=MealPlanRead)
+def recalculate_my_nutrition_plan(
+    client: Client = Depends(get_current_client),
+    db: Session = Depends(get_db),
+):
+    program = _active_program(db, client.id)
+    if program is None:
+        raise HTTPException(status_code=404, detail="Active program not found")
+    nutrition = _calculate_client_nutrition(client, db)
+    meal_plan = (
+        db.query(MealPlan)
+        .filter(MealPlan.program_id == program.id)
+        .order_by(MealPlan.id.desc())
+        .first()
+    )
+    if meal_plan is None:
+        meal_plan = MealPlan(
+            program_id=program.id,
+            menu_example=(
+                "Пример на день: овсянка с йогуртом и фруктами; "
+                "курица с гречкой и овощами; творог; рыба с картофелем и салатом."
+            ),
+            **nutrition,
+        )
+        db.add(meal_plan)
+    else:
+        for field, value in nutrition.items():
+            setattr(meal_plan, field, value)
+    db.commit()
+    db.refresh(meal_plan)
+    return meal_plan
 
 
 @router.get("/{program_id}", response_model=ProgramRead)
