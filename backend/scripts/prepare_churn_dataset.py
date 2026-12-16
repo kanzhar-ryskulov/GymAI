@@ -15,6 +15,7 @@ sys.path.insert(0, str(BACKEND_ROOT))
 
 from app.database import SessionLocal  # noqa: E402
 from app.models import Client, Membership, MembershipType, Visit  # noqa: E402
+from app.services.churn_features import CHURN_FEATURE_COLUMNS, build_membership_features  # noqa: E402
 
 
 def prepare(output_dir: Path, seed: int) -> None:
@@ -30,6 +31,9 @@ def prepare(output_dir: Path, seed: int) -> None:
         session.close()
 
     visits_by_client: dict[int, list[datetime]] = {}
+    memberships_by_client: dict[int, list[Membership]] = {}
+    for membership, client, _membership_type in members:
+        memberships_by_client.setdefault(client.id, []).append(membership)
     for client_id, visited_at in visits:
         visits_by_client.setdefault(client_id, []).append(visited_at)
 
@@ -38,26 +42,29 @@ def prepare(output_dir: Path, seed: int) -> None:
         # The ongoing subscription has no observed renewal outcome yet, so it is not a label.
         if membership.status == "active":
             continue
-        cutoff = datetime.combine(membership.end_date, datetime.min.time())
-        history = visits_by_client.get(client.id, [])
-        prior = [visit for visit in history if visit < cutoff]
-        recent = [visit for visit in prior if visit >= cutoff - timedelta(days=90)]
-        last_visit = max(prior) if prior else None
+        snapshot_date = max(membership.start_date, membership.end_date - timedelta(days=30))
+        previous_memberships = [
+            previous
+            for previous in memberships_by_client.get(client.id, [])
+            if previous.start_date < membership.start_date
+        ]
+        features = build_membership_features(
+            client=client,
+            membership=membership,
+            membership_type=membership_type,
+            previous_memberships=previous_memberships,
+            visit_history=visits_by_client.get(client.id, []),
+            as_of=snapshot_date,
+        )
         rows.append({
             "client_id": client.id,
             "membership_id": membership.id,
-            "age": max(0, (membership.end_date - client.birth_date).days // 365),
-            "membership_type": membership_type.name,
-            "membership_duration_days": membership_type.duration_days,
-            "visits_last_90_days": len(recent),
-            "visits_per_week": round(len(recent) / 13.0, 3),
-            "days_since_last_visit": (membership.end_date - last_visit.date()).days if last_visit else 365,
-            "membership_tenure_days": (membership.end_date - membership.start_date).days,
+            **features,
             "renewed": int(membership.renewed),
             "churned": int(not membership.renewed),
         })
 
-    frame = pd.DataFrame(rows)
+    frame = pd.DataFrame(rows, columns=["client_id", "membership_id", *CHURN_FEATURE_COLUMNS, "renewed", "churned"])
     if frame.empty:
         raise RuntimeError("No membership records found. Run generate_data.py first.")
     train, test = train_test_split(frame, test_size=0.2, random_state=seed, stratify=frame["churned"])
