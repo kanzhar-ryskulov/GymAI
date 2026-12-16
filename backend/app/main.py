@@ -10,6 +10,7 @@ from app.routers.clients import router as clients_router
 from app.routers.health import router as health_router
 from app.routers.memberships import router as memberships_router
 from app.routers.payments import router as payments_router
+from app.routers.programs import router as programs_router
 from app.routers.tasks import router as tasks_router
 from app.routers.visits import router as visits_router
 
@@ -27,6 +28,7 @@ app.include_router(clients_router)
 app.include_router(client_profile_router)
 app.include_router(memberships_router)
 app.include_router(payments_router)
+app.include_router(programs_router)
 app.include_router(visits_router)
 app.include_router(tasks_router)
 app.include_router(body_metrics_router)
