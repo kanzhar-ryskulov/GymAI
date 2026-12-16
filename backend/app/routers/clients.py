@@ -1,12 +1,59 @@
+from datetime import date
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import get_current_client, require_admin
-from app.models import Client, User
-from app.schemas.client import ClientRead, ClientUpdate
+from app.models import BodyMetric, Client, User
+from app.schemas.client import ClientProfileRead, ClientProfileUpdate, ClientRead, ClientUpdate
 
 router = APIRouter(prefix="/clients", tags=["clients"])
+profile_router = APIRouter(prefix="/client", tags=["client profile"])
+
+
+def _profile_response(client: Client, db: Session) -> dict:
+    latest_metric = (
+        db.query(BodyMetric)
+        .filter(BodyMetric.client_id == client.id)
+        .order_by(BodyMetric.measured_at.desc(), BodyMetric.id.desc())
+        .first()
+    )
+    return {
+        "id": client.id,
+        "user_id": client.user_id,
+        "full_name": client.full_name,
+        "birth_date": client.birth_date,
+        "gender": client.gender,
+        "height_cm": client.height_cm,
+        "goal": client.goal,
+        "level": client.level,
+        "days_per_week": client.days_per_week,
+        "created_at": client.created_at,
+        "weight_kg": latest_metric.weight_kg if latest_metric else None,
+    }
+
+
+@profile_router.get("/profile", response_model=ClientProfileRead)
+def read_client_profile(client: Client = Depends(get_current_client), db: Session = Depends(get_db)):
+    return _profile_response(client, db)
+
+
+@profile_router.put("/profile", response_model=ClientProfileRead)
+def update_client_profile(
+    payload: ClientProfileUpdate,
+    client: Client = Depends(get_current_client),
+    db: Session = Depends(get_db),
+):
+    values = payload.model_dump(exclude_unset=True)
+    weight_kg = values.pop("weight_kg", None)
+    for field, value in values.items():
+        setattr(client, field, value)
+    if weight_kg is not None:
+        db.add(BodyMetric(client_id=client.id, measured_at=date.today(), weight_kg=weight_kg))
+    db.commit()
+    db.refresh(client)
+    return _profile_response(client, db)
 
 
 @router.get("/me", response_model=ClientRead)

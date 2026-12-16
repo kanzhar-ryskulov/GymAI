@@ -26,3 +26,15 @@ class ClientUpdate(BaseModel):
     goal: str | None = Field(default=None, pattern="^(weight_loss|muscle_gain|endurance|maintenance)$")
     level: str | None = Field(default=None, pattern="^(beginner|intermediate|advanced)$")
     days_per_week: int | None = Field(default=None, ge=1, le=7)
+
+
+class ClientProfileRead(ClientRead):
+    weight_kg: float | None = None
+
+
+class ClientProfileUpdate(BaseModel):
+    height_cm: int | None = Field(default=None, ge=120, le=230)
+    weight_kg: float | None = Field(default=None, gt=20, le=400)
+    goal: str | None = Field(default=None, pattern="^(weight_loss|muscle_gain|endurance|maintenance)$")
+    level: str | None = Field(default=None, pattern="^(beginner|intermediate|advanced)$")
+    days_per_week: int | None = Field(default=None, ge=1, le=7)
