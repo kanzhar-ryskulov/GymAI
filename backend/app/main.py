@@ -12,6 +12,7 @@ from app.routers.clients import admin_router as admin_clients_router
 from app.routers.clients import router as clients_router
 from app.routers.dashboard import router as dashboard_router
 from app.routers.health import router as health_router
+from app.routers.forecast import router as forecast_router
 from app.routers.memberships import router as memberships_router
 from app.routers.payments import router as payments_router
 from app.routers.progress import router as progress_router
@@ -33,6 +34,7 @@ app = FastAPI(title="GymAI API", version="0.1.0", lifespan=lifespan)
 app.include_router(health_router)
 app.include_router(auth_router)
 app.include_router(analytics_results_router)
+app.include_router(forecast_router)
 app.include_router(clients_router)
 app.include_router(admin_clients_router)
 app.include_router(dashboard_router)
