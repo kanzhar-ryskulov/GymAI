@@ -1,9 +1,10 @@
 import { FormEvent, useEffect, useState } from 'react'
 
 type User = { id: number; email: string; role: string; registered_at: string }
-type Client = { id: number; full_name: string; goal: string; level: string; days_per_week: number; height_cm: number }
+type Client = { id: number; full_name: string; goal: string; level: string; days_per_week: number; height_cm: number; weight_kg: number | null }
 type MembershipType = { id: number; name: string; duration_days: number; price: number; is_active: boolean }
 type MembershipTypeForm = { name: string; duration_days: number; price: number; is_active: boolean }
+type ProfileForm = { height_cm: string; weight_kg: string; goal: string; level: string; days_per_week: string }
 
 async function api<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
@@ -15,7 +16,7 @@ async function api<T>(path: string, token: string, init: RequestInit = {}): Prom
     const detail = typeof body.detail === 'string' ? body.detail : ''
     if (response.status === 401) throw new Error('Сессия завершилась. Войдите снова.')
     if (response.status === 403) throw new Error('У вашей учётной записи нет прав для этого действия.')
-    if (response.status === 422) throw new Error('Проверьте название, срок и цену абонемента.')
+    if (response.status === 422) throw new Error('Проверьте введённые значения и допустимые диапазоны.')
     throw new Error(detail || 'Не удалось выполнить запрос к серверу.')
   }
   if (response.status === 204) return undefined as T
@@ -25,6 +26,7 @@ async function api<T>(path: string, token: string, init: RequestInit = {}): Prom
 const goalNames: Record<string, string> = { weight_loss: 'Снижение веса', muscle_gain: 'Набор мышц', endurance: 'Выносливость', maintenance: 'Поддержание формы' }
 const levelNames: Record<string, string> = { beginner: 'Начинающий', intermediate: 'Средний', advanced: 'Продвинутый' }
 const emptyForm: MembershipTypeForm = { name: '', duration_days: 30, price: 5000, is_active: true }
+const emptyProfileForm: ProfileForm = { height_cm: '', weight_kg: '', goal: 'maintenance', level: 'beginner', days_per_week: '3' }
 
 export default function App() {
   const [token, setToken] = useState(() => localStorage.getItem('gymai_token') ?? '')
@@ -34,6 +36,8 @@ export default function App() {
   const [client, setClient] = useState<Client | null>(null)
   const [membershipTypes, setMembershipTypes] = useState<MembershipType[]>([])
   const [form, setForm] = useState<MembershipTypeForm>(emptyForm)
+  const [profileForm, setProfileForm] = useState<ProfileForm>(emptyProfileForm)
+  const [editingProfile, setEditingProfile] = useState(false)
   const [editingId, setEditingId] = useState<number | null>(null)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
@@ -57,10 +61,20 @@ export default function App() {
           if (!cancelled) setMembershipTypes(types)
         } else {
           const [profile, types] = await Promise.all([
-            api<Client>('/clients/me', token),
+            api<Client>('/client/profile', token),
             api<MembershipType[]>('/membership-types', token),
           ])
-          if (!cancelled) { setClient(profile); setMembershipTypes(types) }
+          if (!cancelled) {
+            setClient(profile)
+            setProfileForm({
+              height_cm: String(profile.height_cm),
+              weight_kg: profile.weight_kg == null ? '' : String(profile.weight_kg),
+              goal: profile.goal,
+              level: profile.level,
+              days_per_week: String(profile.days_per_week),
+            })
+            setMembershipTypes(types)
+          }
         }
       } catch (reason) {
         if (!cancelled) {
@@ -87,7 +101,8 @@ export default function App() {
 
   function signOut() {
     localStorage.removeItem('gymai_token'); setToken(''); setUser(null); setClient(null)
-    setMembershipTypes([]); setEditingId(null); setForm(emptyForm); setError(''); setSuccess('')
+    setMembershipTypes([]); setEditingId(null); setForm(emptyForm); setProfileForm(emptyProfileForm)
+    setEditingProfile(false); setError(''); setSuccess('')
   }
 
   function startEdit(item: MembershipType) {
@@ -110,6 +125,36 @@ export default function App() {
     finally { setBusy(false) }
   }
 
+  function startProfileEdit() {
+    if (!client) return
+    setProfileForm({
+      height_cm: String(client.height_cm),
+      weight_kg: client.weight_kg == null ? '' : String(client.weight_kg),
+      goal: client.goal,
+      level: client.level,
+      days_per_week: String(client.days_per_week),
+    })
+    setEditingProfile(true); setError(''); setSuccess('')
+  }
+
+  async function saveProfile(event: FormEvent) {
+    event.preventDefault(); setBusy(true); setError(''); setSuccess('')
+    try {
+      const updated = await api<Client>('/client/profile', token, {
+        method: 'PUT',
+        body: JSON.stringify({
+          height_cm: Number(profileForm.height_cm),
+          weight_kg: profileForm.weight_kg === '' ? null : Number(profileForm.weight_kg),
+          goal: profileForm.goal,
+          level: profileForm.level,
+          days_per_week: Number(profileForm.days_per_week),
+        }),
+      })
+      setClient(updated); setEditingProfile(false); setSuccess('Профиль обновлён.')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось обновить профиль.') }
+    finally { setBusy(false) }
+  }
+
   if (!token) return <main className="login-shell"><section className="login-card"><div className="brand"><span className="brand-mark">G</span><span>GYM<span className="brand-ai">AI</span></span></div><p className="eyebrow">ЛИЧНЫЙ КАБИНЕТ</p><h1>Сильнее<br />с каждым днём.</h1><p className="login-copy">Тренировки, цели и прогресс — в одном месте.</p><form onSubmit={signIn}><label htmlFor="email">Электронная почта</label><input id="email" type="email" autoComplete="email" placeholder="you@example.com" value={email} onChange={e => setEmail(e.target.value)} required /><label htmlFor="password">Пароль</label><input id="password" type="password" autoComplete="current-password" placeholder="Введите пароль" value={password} onChange={e => setPassword(e.target.value)} required />{error && <p className="error">{error}</p>}<button className="primary-button" disabled={busy}>{busy ? 'Входим…' : 'Войти в кабинет'} <span>↗</span></button></form><p className="login-foot">Войдите с аккаунтом клиента или администратора.</p></section><aside className="login-art"><div className="art-orbit orbit-one"/><div className="art-orbit orbit-two"/><div className="art-caption"><span className="live-dot"/> ТВОЙ ПУТЬ НАЧИНАЕТСЯ ЗДЕСЬ</div><div className="art-stat"><span>01</span><div><strong>Цель задаёт направление</strong><small>Планируй. Тренируйся. Расти.</small></div><span className="art-arrow">↗</span></div><div className="art-figure">G<span>.</span></div></aside></main>
 
   const isAdmin = user?.role === 'admin'
@@ -120,7 +165,8 @@ export default function App() {
       <div className="admin-layout"><section className="admin-form-card"><div className="section-heading compact"><div><span className="eyebrow">{editingId === null ? 'НОВОЕ ПРЕДЛОЖЕНИЕ' : `РЕДАКТИРОВАНИЕ · №${editingId}`}</span><h2>{editingId === null ? 'Создать абонемент' : 'Изменить абонемент'}</h2></div></div><form className="membership-form" onSubmit={saveMembershipType}><label htmlFor="membership-name">Название</label><input id="membership-name" minLength={2} maxLength={80} value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} placeholder="Например, Стандарт" required /><div className="form-row"><div><label htmlFor="membership-duration">Срок, дней</label><input id="membership-duration" type="number" min={1} max={3650} step={1} value={form.duration_days} onChange={e => setForm({ ...form, duration_days: Number(e.target.value) })} required /></div><div><label htmlFor="membership-price">Цена, сом</label><input id="membership-price" type="number" min={0.01} step="0.01" value={form.price} onChange={e => setForm({ ...form, price: Number(e.target.value) })} required /></div></div><label className="active-toggle"><input type="checkbox" checked={form.is_active} onChange={e => setForm({ ...form, is_active: e.target.checked })} /><span><strong>Показывать клиентам</strong><small>Неактивный тип останется в списке администратора.</small></span></label><div className="form-actions"><button className="primary-button" disabled={busy}>{busy ? 'Сохраняем…' : editingId === null ? 'Создать тип' : 'Сохранить изменения'} <span>↗</span></button>{editingId !== null && <button type="button" className="secondary-button" onClick={() => { setEditingId(null); setForm(emptyForm); setError('') }}>Отмена</button>}</div></form></section>
         <section className="admin-list"><div className="section-heading compact"><div><span className="eyebrow">КАТАЛОГ</span><h2>Типы абонементов</h2></div><span className="section-count">{membershipTypes.length} ВСЕГО</span></div>{membershipTypes.length === 0 ? <div className="empty-state">Типов пока нет. Создайте первый абонемент.</div> : <div className="membership-list">{membershipTypes.map(item => <article className="membership-row" key={item.id}><div className="membership-badge">{item.duration_days}<small>дн.</small></div><div className="membership-info"><strong>{item.name}</strong><span>{item.duration_days} дней · {item.price.toLocaleString('ru-RU')} сом</span></div><span className={`status-chip ${item.is_active ? 'status-active' : 'status-inactive'}`}>{item.is_active ? 'Активен' : 'Скрыт'}</span><button className="edit-button" onClick={() => startEdit(item)} aria-label={`Изменить ${item.name}`}>Изменить <span>↗</span></button></article>)}</div>}</section></div>
     </> : <>
-      <section className="welcome-card"><div className="welcome-content"><span className="pill"><span className="live-dot"/> ТВОЯ ЦЕЛЬ</span><h2>{client ? goalNames[client.goal] ?? client.goal : 'Твой следующий уровень'}</h2><p>{client ? `Тренировочный ритм: ${client.days_per_week} ${client.days_per_week === 1 ? 'день' : client.days_per_week < 5 ? 'дня' : 'дней'} в неделю. Маленькие шаги складываются в большие результаты.` : 'Начни с малого — и преврати регулярность в результат.'}</p><a href="#membership-types" className="text-link">Абонементы <span>↓</span></a></div><div className="welcome-graphic"><div className="graphic-ring ring-a"/><div className="graphic-ring ring-b"/><span className="graphic-star">✳</span><span className="graphic-label">MOVE<br />FORWARD</span></div><span className="card-index">GYM / 001</span></section><div className="section-heading"><div><span className="eyebrow">ТВОЯ ОСНОВА</span><h2>Всё начинается с ритма.</h2></div><span className="section-count">01 — 03</span></div><section className="stats-grid"><article className="stat-card"><div className="stat-top"><span className="stat-icon lime">◷</span><span className="stat-overline">НЕДЕЛЬНЫЙ ПЛАН</span></div><strong>{client?.days_per_week ?? '—'}<small> дн.</small></strong><p>Тренировок в неделю</p><div className="week-dots">{Array.from({ length: 7 }, (_, i) => <i key={i} className={i < (client?.days_per_week ?? 0) ? 'filled' : ''}/>)}</div></article><article className="stat-card"><div className="stat-top"><span className="stat-icon peach">↗</span><span className="stat-overline">ТВОЙ УРОВЕНЬ</span></div><strong className="stat-word">{client ? levelNames[client.level] ?? client.level : '—'}</strong><p>Путь строится шаг за шагом</p><div className="level-line"><i className={client ? 'level-filled' : ''}/></div></article><article className="stat-card" id="profile"><div className="stat-top"><span className="stat-icon lilac">⌖</span><span className="stat-overline">ПРОФИЛЬ</span></div><strong>{client?.height_cm ?? '—'}<small> см</small></strong><p>{user?.email ?? 'Данные загрузятся после входа'}</p><span className="profile-link">Профиль подключён <span>✓</span></span></article></section>
+      <section className="welcome-card"><div className="welcome-content"><span className="pill"><span className="live-dot"/> ТВОЯ ЦЕЛЬ</span><h2>{client ? goalNames[client.goal] ?? client.goal : 'Твой следующий уровень'}</h2><p>{client ? `Тренировочный ритм: ${client.days_per_week} ${client.days_per_week === 1 ? 'день' : client.days_per_week < 5 ? 'дня' : 'дней'} в неделю. Маленькие шаги складываются в большие результаты.` : 'Начни с малого — и преврати регулярность в результат.'}</p><a href="#membership-types" className="text-link">Абонементы <span>↓</span></a></div><div className="welcome-graphic"><div className="graphic-ring ring-a"/><div className="graphic-ring ring-b"/><span className="graphic-star">✳</span><span className="graphic-label">MOVE<br />FORWARD</span></div><span className="card-index">GYM / 001</span></section><div className="section-heading"><div><span className="eyebrow">ТВОЯ ОСНОВА</span><h2>Всё начинается с ритма.</h2></div><span className="section-count">01 — 03</span></div><section className="stats-grid"><article className="stat-card"><div className="stat-top"><span className="stat-icon lime">◷</span><span className="stat-overline">НЕДЕЛЬНЫЙ ПЛАН</span></div><strong>{client?.days_per_week ?? '—'}<small> дн.</small></strong><p>Тренировок в неделю</p><div className="week-dots">{Array.from({ length: 7 }, (_, i) => <i key={i} className={i < (client?.days_per_week ?? 0) ? 'filled' : ''}/>)}</div></article><article className="stat-card"><div className="stat-top"><span className="stat-icon peach">↗</span><span className="stat-overline">ТВОЙ УРОВЕНЬ</span></div><strong className="stat-word">{client ? levelNames[client.level] ?? client.level : '—'}</strong><p>Путь строится шаг за шагом</p><div className="level-line"><i className={client ? 'level-filled' : ''}/></div></article><article className="stat-card" id="profile"><div className="stat-top"><span className="stat-icon lilac">⌖</span><span className="stat-overline">ПРОФИЛЬ</span></div><strong>{client?.height_cm ?? '—'}<small> см</small></strong><p>{user?.email ?? 'Данные загрузятся после входа'}</p><button className="profile-edit-link" onClick={startProfileEdit}>Изменить профиль <span>↗</span></button></article></section>
+      {editingProfile && <section className="profile-editor"><div className="section-heading compact"><div><span className="eyebrow">ВАШИ ДАННЫЕ</span><h2>Настроить профиль.</h2></div><button type="button" className="secondary-button" onClick={() => setEditingProfile(false)}>Закрыть</button></div><form className="profile-form" onSubmit={saveProfile}><div><label htmlFor="profile-height">Рост, см</label><input id="profile-height" type="number" min={120} max={230} step={1} value={profileForm.height_cm} onChange={e => setProfileForm({ ...profileForm, height_cm: e.target.value })} required /></div><div><label htmlFor="profile-weight">Вес, кг</label><input id="profile-weight" type="number" min={20.01} max={400} step="0.1" value={profileForm.weight_kg} onChange={e => setProfileForm({ ...profileForm, weight_kg: e.target.value })} placeholder="Не указан" /></div><div><label htmlFor="profile-goal">Цель</label><select id="profile-goal" value={profileForm.goal} onChange={e => setProfileForm({ ...profileForm, goal: e.target.value })}><option value="weight_loss">Снижение веса</option><option value="muscle_gain">Набор мышц</option><option value="endurance">Выносливость</option><option value="maintenance">Поддержание формы</option></select></div><div><label htmlFor="profile-level">Уровень</label><select id="profile-level" value={profileForm.level} onChange={e => setProfileForm({ ...profileForm, level: e.target.value })}><option value="beginner">Начинающий</option><option value="intermediate">Средний</option><option value="advanced">Продвинутый</option></select></div><div><label htmlFor="profile-days">Тренировок в неделю</label><input id="profile-days" type="number" min={1} max={7} step={1} value={profileForm.days_per_week} onChange={e => setProfileForm({ ...profileForm, days_per_week: e.target.value })} required /></div><div className="profile-form-actions"><button className="primary-button" disabled={busy}>{busy ? 'Сохраняем…' : 'Сохранить профиль'} <span>↗</span></button></div></form></section>}
       <section className="client-memberships" id="membership-types"><div className="section-heading"><div><span className="eyebrow">ДЛЯ ТВОИХ ЦЕЛЕЙ</span><h2>Абонементы зала.</h2></div><span className="section-count">{membershipTypes.length} ДОСТУПНО</span></div>{membershipTypes.length === 0 ? <div className="empty-state">Сейчас нет доступных типов абонементов.</div> : <div className="client-membership-grid">{membershipTypes.map(item => <article className="client-membership-card" key={item.id}><span className="membership-card-icon">✳</span><span className="eyebrow">GYM MEMBERSHIP · {item.duration_days} ДНЕЙ</span><h3>{item.name}</h3><div className="client-price">{item.price.toLocaleString('ru-RU')} <small>сом</small></div><p>Доступ в зал на {item.duration_days} дней.</p></article>)}</div>}</section>
     </>}
     <footer className="dashboard-footer"><span>GYMAI <span className="footer-dot">✳</span> ДВИГАЙСЯ В СВОЁМ ТЕМПЕ</span><span>МЕНЬШЕ ШУМА. БОЛЬШЕ ДВИЖЕНИЯ.</span></footer></main></div>
