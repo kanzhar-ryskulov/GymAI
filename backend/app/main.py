@@ -5,14 +5,18 @@ from fastapi import FastAPI
 from app.database import create_tables
 from app.routers.auth import router as auth_router
 from app.routers.body_metrics import router as body_metrics_router
+from app.routers.body_metrics import client_router as client_body_metrics_router
 from app.routers.clients import profile_router as client_profile_router
 from app.routers.clients import router as clients_router
 from app.routers.health import router as health_router
 from app.routers.memberships import router as memberships_router
 from app.routers.payments import router as payments_router
+from app.routers.progress import router as progress_router
 from app.routers.programs import router as programs_router
 from app.routers.tasks import router as tasks_router
+from app.routers.tasks import client_router as client_tasks_router
 from app.routers.visits import router as visits_router
+from app.routers.visits import client_router as client_visits_router
 
 
 @asynccontextmanager
@@ -31,4 +35,8 @@ app.include_router(payments_router)
 app.include_router(programs_router)
 app.include_router(visits_router)
 app.include_router(tasks_router)
+app.include_router(client_tasks_router)
 app.include_router(body_metrics_router)
+app.include_router(client_body_metrics_router)
+app.include_router(client_visits_router)
+app.include_router(progress_router)

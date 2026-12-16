@@ -4,11 +4,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.dependencies import get_current_user, require_admin
+from app.dependencies import get_current_client, get_current_user, require_admin
 from app.models import Client, User, Visit
 from app.schemas.gym import VisitCreate, VisitRead
 
 router = APIRouter(prefix="/visits", tags=["visits"])
+client_router = APIRouter(prefix="/client", tags=["client progress"])
 
 
 @router.get("", response_model=list[VisitRead])
@@ -28,6 +29,21 @@ def list_visits(
             return []
         query = query.filter(Visit.client_id == client.id)
     return query.order_by(Visit.visited_at.desc()).limit(limit).all()
+
+
+@client_router.get("/visits", response_model=list[VisitRead])
+def list_my_visits(
+    limit: int = Query(default=100, ge=1, le=500),
+    client: Client = Depends(get_current_client),
+    db: Session = Depends(get_db),
+):
+    return (
+        db.query(Visit)
+        .filter(Visit.client_id == client.id)
+        .order_by(Visit.visited_at.desc())
+        .limit(limit)
+        .all()
+    )
 
 
 @router.post("", response_model=VisitRead, status_code=status.HTTP_201_CREATED)

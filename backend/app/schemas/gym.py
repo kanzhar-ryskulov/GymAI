@@ -126,3 +126,12 @@ class BodyMetricRead(BaseModel):
     measured_at: date
     weight_kg: float
     body_fat_percent: float | None
+
+
+class ProgressRead(BaseModel):
+    weight_history: list[BodyMetricRead]
+    completed_tasks: int
+    total_tasks: int
+    task_completion_percent: float
+    visits_count: int
+    visits_this_week: int
