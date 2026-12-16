@@ -1,13 +1,20 @@
 from datetime import date, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import get_current_client, get_current_user, require_admin
 from app.models import Client, Membership, MembershipType, Payment, User
-from app.schemas.gym import MembershipRead, MembershipTypeCreate, MembershipTypeRead, MembershipTypeUpdate
+from app.schemas.gym import (
+    MembershipPurchaseRequest,
+    MembershipRead,
+    MembershipTypeCreate,
+    MembershipTypeRead,
+    MembershipTypeUpdate,
+)
 
 router = APIRouter(tags=["memberships"])
 
@@ -62,6 +69,34 @@ def list_my_memberships(client: Client = Depends(get_current_client), db: Sessio
     return db.query(Membership).filter(Membership.client_id == client.id).order_by(Membership.start_date.desc()).all()
 
 
+@router.get("/client/memberships/current", response_model=MembershipRead | None)
+def get_current_membership(client: Client = Depends(get_current_client), db: Session = Depends(get_db)):
+    return (
+        db.query(Membership)
+        .filter(
+            Membership.client_id == client.id,
+            Membership.status == "active",
+            Membership.end_date >= date.today(),
+        )
+        .order_by(Membership.start_date.desc(), Membership.id.desc())
+        .first()
+    )
+
+
+@router.get("/client/memberships/history", response_model=list[MembershipRead])
+def get_membership_history(client: Client = Depends(get_current_client), db: Session = Depends(get_db)):
+    today = date.today()
+    return (
+        db.query(Membership)
+        .filter(
+            Membership.client_id == client.id,
+            or_(Membership.status != "active", Membership.end_date < today),
+        )
+        .order_by(Membership.start_date.desc(), Membership.id.desc())
+        .all()
+    )
+
+
 @router.get("/memberships", response_model=list[MembershipRead])
 def list_memberships(
     client_id: int | None = None,
@@ -74,10 +109,9 @@ def list_memberships(
     return query.order_by(Membership.start_date.desc()).limit(500).all()
 
 
-@router.post("/memberships/purchase/{membership_type_id}", response_model=MembershipRead, status_code=status.HTTP_201_CREATED)
-def purchase_membership(membership_type_id: int, client: Client = Depends(get_current_client), db: Session = Depends(get_db)):
+def _purchase_membership(membership_type_id: int, client: Client, db: Session) -> Membership:
     membership_type = db.get(MembershipType, membership_type_id)
-    if membership_type is None:
+    if membership_type is None or not membership_type.is_active:
         raise HTTPException(status_code=404, detail="Membership type not found")
     today = date.today()
     active = db.query(Membership).filter(
@@ -106,3 +140,29 @@ def purchase_membership(membership_type_id: int, client: Client = Depends(get_cu
     db.commit()
     db.refresh(membership)
     return membership
+
+
+@router.post(
+    "/client/memberships/purchase",
+    response_model=MembershipRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def purchase_client_membership(
+    payload: MembershipPurchaseRequest,
+    client: Client = Depends(get_current_client),
+    db: Session = Depends(get_db),
+):
+    return _purchase_membership(payload.membership_type_id, client, db)
+
+
+@router.post(
+    "/memberships/purchase/{membership_type_id}",
+    response_model=MembershipRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def purchase_membership(
+    membership_type_id: int,
+    client: Client = Depends(get_current_client),
+    db: Session = Depends(get_db),
+):
+    return _purchase_membership(membership_type_id, client, db)
