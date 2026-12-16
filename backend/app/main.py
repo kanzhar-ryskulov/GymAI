@@ -18,6 +18,7 @@ from app.routers.tasks import router as tasks_router
 from app.routers.tasks import client_router as client_tasks_router
 from app.routers.visits import router as visits_router
 from app.routers.visits import client_router as client_visits_router
+from app.routers.visits import admin_router as admin_visits_router
 
 
 @asynccontextmanager
@@ -36,6 +37,7 @@ app.include_router(memberships_router)
 app.include_router(payments_router)
 app.include_router(programs_router)
 app.include_router(visits_router)
+app.include_router(admin_visits_router)
 app.include_router(tasks_router)
 app.include_router(client_tasks_router)
 app.include_router(body_metrics_router)
