@@ -7,6 +7,9 @@ export default defineConfig({
     proxy: {
       '/auth': 'http://127.0.0.1:8000',
       '/clients': 'http://127.0.0.1:8000',
+      '/client': 'http://127.0.0.1:8000',
+      '/admin': 'http://127.0.0.1:8000',
+      '/membership-types': 'http://127.0.0.1:8000',
       '/memberships': 'http://127.0.0.1:8000',
       '/payments': 'http://127.0.0.1:8000',
       '/visits': 'http://127.0.0.1:8000',
