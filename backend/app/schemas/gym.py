@@ -57,6 +57,10 @@ class MembershipRead(BaseModel):
     renewed: bool
 
 
+class MembershipPurchaseRequest(BaseModel):
+    membership_type_id: int = Field(gt=0)
+
+
 class PaymentRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
