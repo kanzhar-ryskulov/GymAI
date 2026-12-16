@@ -13,13 +13,11 @@ router = APIRouter(tags=["memberships"])
 
 
 @router.get("/membership-types", response_model=list[MembershipTypeRead])
-def list_membership_types(_: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return (
-        db.query(MembershipType)
-        .filter(MembershipType.is_active.is_(True))
-        .order_by(MembershipType.duration_days)
-        .all()
-    )
+def list_membership_types(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    query = db.query(MembershipType)
+    if user.role != "admin":
+        query = query.filter(MembershipType.is_active.is_(True))
+    return query.order_by(MembershipType.duration_days).all()
 
 
 @router.post("/admin/membership-types", response_model=MembershipTypeRead, status_code=status.HTTP_201_CREATED)
