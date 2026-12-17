@@ -15,7 +15,8 @@ type WorkoutProgram = {
 }
 type ProgressData = { weight_history: { id: number; measured_at: string; weight_kg: number; body_fat_percent: number | null }[]; completed_tasks: number; total_tasks: number; task_completion_percent: number; visits_count: number; visits_this_week: number }
 type WeeklyTask = { id: number; title: string; description: string; is_completed: boolean; completed: boolean; week_start: string }
-type AdminClient = { id: number; full_name: string; email: string; goal: string; level: string; days_per_week: number; membership: { id: number; name: string; start_date: string; end_date: string; status: string; renewed: boolean } | null; last_visit: { visited_at: string; duration_minutes: number } | null }
+type AdminClient = { id: number; full_name: string; email: string; birth_date: string; gender: string; height_cm: number; goal: string; level: string; days_per_week: number; membership: { id: number; name: string; start_date: string; end_date: string; status: string; renewed: boolean } | null; last_visit: { visited_at: string; duration_minutes: number } | null }
+type AdminClientForm = { email: string; password: string; full_name: string; birth_date: string; gender: string; height_cm: string; goal: string; level: string; days_per_week: string }
 type AdminClientPage = { items: AdminClient[]; total: number; limit: number; offset: number }
 type DashboardSummary = { active_clients: number; active_memberships: number; monthly_revenue: number; average_visits: number; new_clients: number; renewals: number }
 type AdminVisit = { id: number; client_id: number; visited_at: string; duration_minutes: number; created_by: number | null }
@@ -60,6 +61,7 @@ const goalNames: Record<string, string> = { weight_loss: 'Снижение ве�
 const levelNames: Record<string, string> = { beginner: 'Начинающий', intermediate: 'Средний', advanced: 'Продвинутый' }
 const emptyForm: MembershipTypeForm = { name: '', duration_days: 30, price: 5000, is_active: true }
 const emptyProfileForm: ProfileForm = { height_cm: '', weight_kg: '', goal: 'maintenance', level: 'beginner', days_per_week: '3' }
+const emptyAdminClientForm: AdminClientForm = { email: '', password: '', full_name: '', birth_date: '2000-01-01', gender: 'other', height_cm: '170', goal: 'maintenance', level: 'beginner', days_per_week: '3' }
 
 export default function App() {
   const [token, setToken] = useState(() => localStorage.getItem('gymai_token') ?? '')
@@ -96,6 +98,9 @@ export default function App() {
   const [clientSearch, setClientSearch] = useState('')
   const [membershipFilter, setMembershipFilter] = useState('')
   const [goalFilter, setGoalFilter] = useState('')
+  const [adminClientForm, setAdminClientForm] = useState<AdminClientForm>(emptyAdminClientForm)
+  const [editingAdminClientId, setEditingAdminClientId] = useState<number | null>(null)
+  const [clientFormOpen, setClientFormOpen] = useState(false)
   const [dashboardSummary, setDashboardSummary] = useState<DashboardSummary | null>(null)
   const [dashboardLoading, setDashboardLoading] = useState(false)
   const [dashboardError, setDashboardError] = useState('')
@@ -449,6 +454,39 @@ export default function App() {
     await loadAdminClients(0)
   }
 
+  function startCreateClient() {
+    setAdminClientForm(emptyAdminClientForm); setEditingAdminClientId(null); setClientFormOpen(true); setError(''); setSuccess('')
+  }
+
+  function startEditClient(item: AdminClient) {
+    setAdminClientForm({ email: item.email, password: '', full_name: item.full_name, birth_date: item.birth_date, gender: item.gender, height_cm: String(item.height_cm), goal: item.goal, level: item.level, days_per_week: String(item.days_per_week) })
+    setEditingAdminClientId(item.id); setClientFormOpen(true); setError(''); setSuccess('')
+  }
+
+  async function saveAdminClient(event: FormEvent) {
+    event.preventDefault(); setBusy(true); setError(''); setSuccess('')
+    const payload = { ...adminClientForm, email: adminClientForm.email.trim(), full_name: adminClientForm.full_name.trim(), height_cm: Number(adminClientForm.height_cm), days_per_week: Number(adminClientForm.days_per_week), ...(editingAdminClientId && !adminClientForm.password ? { password: undefined } : {}) }
+    try {
+      await api<AdminClient>(editingAdminClientId ? `/admin/clients/${editingAdminClientId}` : '/admin/clients', token, { method: editingAdminClientId ? 'PATCH' : 'POST', body: JSON.stringify(payload) })
+      setClientFormOpen(false); setAdminClientForm(emptyAdminClientForm); setEditingAdminClientId(null)
+      await loadAdminClients(editingAdminClientId ? (adminClients?.offset ?? 0) : 0)
+      setSuccess(editingAdminClientId ? 'Данные клиента обновлены.' : 'Клиент добавлен.')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось сохранить клиента.') }
+    finally { setBusy(false) }
+  }
+
+  async function deleteAdminClient(item: AdminClient) {
+    if (!window.confirm(`Удалить клиента «${item.full_name}»? Его абонементы, посещения и история оплат также будут удалены.`)) return
+    setBusy(true); setError(''); setSuccess('')
+    try {
+      await api<void>(`/admin/clients/${item.id}`, token, { method: 'DELETE' })
+      const currentOffset = adminClients?.offset ?? 0
+      await loadAdminClients(Math.max(0, currentOffset - (adminClients?.items.length === 1 ? 20 : 0)))
+      setSuccess('Клиент и связанные данные удалены.')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось удалить клиента.') }
+    finally { setBusy(false) }
+  }
+
   async function openAdminDashboard() {
     setActiveSection('dashboard'); setDashboardLoading(true); setDashboardError('')
     try { setDashboardSummary(await api<DashboardSummary>('/admin/dashboard/summary', token)) }
@@ -635,8 +673,24 @@ export default function App() {
       </section>}
       {activeSection === 'clients' && <section className="crm-clients">
         <div className="section-heading"><div><span className="eyebrow">CRM · КАРТОТЕКА</span><h2>Клиенты зала.</h2></div><span className="section-count">{adminClients?.total ?? 0} ВСЕГО</span></div>
+        <div className="client-management-actions"><button type="button" className="primary-button" onClick={startCreateClient}><span>Добавить клиента</span><span>＋</span></button></div>
+        {clientFormOpen && <form className="client-editor" onSubmit={saveAdminClient}>
+          <div className="client-editor-heading"><div><span className="eyebrow">КАРТОЧКА КЛИЕНТА</span><h3>{editingAdminClientId ? 'Редактирование клиента' : 'Новый клиент'}</h3></div><button type="button" className="secondary-button" onClick={() => setClientFormOpen(false)}>Закрыть</button></div>
+          <div className="client-editor-grid">
+            <label>Имя<input value={adminClientForm.full_name} onChange={event => setAdminClientForm({ ...adminClientForm, full_name: event.target.value })} minLength={2} maxLength={200} required /></label>
+            <label>Электронная почта<input type="email" value={adminClientForm.email} onChange={event => setAdminClientForm({ ...adminClientForm, email: event.target.value })} required /></label>
+            <label>{editingAdminClientId ? 'Новый пароль (необязательно)' : 'Пароль'}<input type="password" autoComplete="new-password" value={adminClientForm.password} onChange={event => setAdminClientForm({ ...adminClientForm, password: event.target.value })} minLength={8} maxLength={128} required={!editingAdminClientId} /></label>
+            <label>Дата рождения<input type="date" value={adminClientForm.birth_date} onChange={event => setAdminClientForm({ ...adminClientForm, birth_date: event.target.value })} required /></label>
+            <label>Пол<select value={adminClientForm.gender} onChange={event => setAdminClientForm({ ...adminClientForm, gender: event.target.value })}><option value="female">Женский</option><option value="male">Мужской</option><option value="other">Не указан</option></select></label>
+            <label>Рост, см<input type="number" min={120} max={230} value={adminClientForm.height_cm} onChange={event => setAdminClientForm({ ...adminClientForm, height_cm: event.target.value })} required /></label>
+            <label>Цель<select value={adminClientForm.goal} onChange={event => setAdminClientForm({ ...adminClientForm, goal: event.target.value })}><option value="weight_loss">Снижение веса</option><option value="muscle_gain">Набор мышц</option><option value="endurance">Выносливость</option><option value="maintenance">Поддержание формы</option></select></label>
+            <label>Уровень<select value={adminClientForm.level} onChange={event => setAdminClientForm({ ...adminClientForm, level: event.target.value })}><option value="beginner">Начинающий</option><option value="intermediate">Средний</option><option value="advanced">Продвинутый</option></select></label>
+            <label>Тренировок в неделю<input type="number" min={1} max={7} value={adminClientForm.days_per_week} onChange={event => setAdminClientForm({ ...adminClientForm, days_per_week: event.target.value })} required /></label>
+          </div>
+          <div className="client-editor-actions"><button type="button" className="secondary-button" onClick={() => setClientFormOpen(false)}>Отмена</button><button className="primary-button" disabled={busy}>{busy ? 'Сохраняем…' : editingAdminClientId ? 'Сохранить изменения' : 'Создать клиента'} <span>↗</span></button></div>
+        </form>}
         <form className="client-filters" onSubmit={submitClientFilters}><div className="client-search-field"><label htmlFor="client-search">Поиск клиента</label><input id="client-search" type="search" placeholder="Имя или электронная почта" value={clientSearch} onChange={event => setClientSearch(event.target.value)}/></div><div><label htmlFor="client-membership-filter">Абонемент</label><select id="client-membership-filter" value={membershipFilter} onChange={event => setMembershipFilter(event.target.value)}><option value="">Все статусы</option><option value="active">Активен</option><option value="expired">Истёк</option><option value="none">Нет абонемента</option></select></div><div><label htmlFor="client-goal-filter">Цель</label><select id="client-goal-filter" value={goalFilter} onChange={event => setGoalFilter(event.target.value)}><option value="">Все цели</option><option value="weight_loss">Снижение веса</option><option value="muscle_gain">Набор мышц</option><option value="endurance">Выносливость</option><option value="maintenance">Поддержание формы</option></select></div><button className="primary-button" disabled={adminClientLoading}>{adminClientLoading ? 'Загружаем…' : 'Найти клиентов'} <span>↗</span></button></form>
-        {adminClientLoading ? <div className="empty-state">Загружаем список клиентов…</div> : !adminClients?.items.length ? <div className="crm-empty">Клиенты по выбранным условиям не найдены.</div> : <><div className="crm-table-wrap"><table className="crm-table"><thead><tr><th>Клиент</th><th>Цель / уровень</th><th>Абонемент</th><th>Последнее посещение</th></tr></thead><tbody>{adminClients.items.map(item => <tr key={item.id}><td><strong>{item.full_name}</strong><small>{item.email}</small></td><td><strong>{goalNames[item.goal] ?? item.goal}</strong><small>{levelNames[item.level] ?? item.level} · {item.days_per_week} дн. в неделю</small></td><td>{item.membership ? <><span className={`status-chip ${item.membership.status === 'active' ? 'status-active' : 'status-inactive'}`}>{item.membership.status === 'active' ? 'Активен' : 'Истёк'}</span><small>{item.membership.name} · до {item.membership.end_date}</small></> : <span className="client-no-membership">Нет абонемента</span>}</td><td>{item.last_visit ? <><strong>{new Date(item.last_visit.visited_at).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short', year: 'numeric' })}</strong><small>{item.last_visit.duration_minutes} минут</small></> : <span className="client-no-membership">Посещений пока нет</span>}</td></tr>)}</tbody></table></div><div className="crm-pagination"><span>Показаны {adminClients.offset + 1}–{Math.min(adminClients.offset + adminClients.items.length, adminClients.total)} из {adminClients.total}</span><div><button className="secondary-button" onClick={() => changeClientPage(Math.max(0, adminClients.offset - adminClients.limit))} disabled={adminClients.offset === 0 || adminClientLoading}>Назад</button><button className="secondary-button" onClick={() => changeClientPage(adminClients.offset + adminClients.limit)} disabled={adminClients.offset + adminClients.limit >= adminClients.total || adminClientLoading}>Дальше</button></div></div></>}
+        {adminClientLoading ? <div className="empty-state">Загружаем список клиентов…</div> : !adminClients?.items.length ? <div className="crm-empty">Клиенты по выбранным условиям не найдены.</div> : <><div className="crm-table-wrap"><table className="crm-table"><thead><tr><th>Клиент</th><th>Цель / уровень</th><th>Абонемент</th><th>Последнее посещение</th><th>Действия</th></tr></thead><tbody>{adminClients.items.map(item => <tr key={item.id}><td><strong>{item.full_name}</strong><small>{item.email}</small></td><td><strong>{goalNames[item.goal] ?? item.goal}</strong><small>{levelNames[item.level] ?? item.level} · {item.days_per_week} дн. в неделю</small></td><td>{item.membership ? <><span className={`status-chip ${item.membership.status === 'active' ? 'status-active' : 'status-inactive'}`}>{item.membership.status === 'active' ? 'Активен' : 'Истёк'}</span><small>{item.membership.name} · до {item.membership.end_date}</small></> : <span className="client-no-membership">Нет абонемента</span>}</td><td>{item.last_visit ? <><strong>{new Date(item.last_visit.visited_at).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short', year: 'numeric' })}</strong><small>{item.last_visit.duration_minutes} минут</small></> : <span className="client-no-membership">Посещений пока нет</span>}</td><td><div className="client-row-actions"><button type="button" className="secondary-button" onClick={() => startEditClient(item)}>Изменить</button><button type="button" className="danger-button" onClick={() => void deleteAdminClient(item)} disabled={busy}>Удалить</button></div></td></tr>)}</tbody></table></div><div className="crm-pagination"><span>Показаны {adminClients.offset + 1}–{Math.min(adminClients.offset + adminClients.items.length, adminClients.total)} из {adminClients.total}</span><div><button className="secondary-button" onClick={() => changeClientPage(Math.max(0, adminClients.offset - adminClients.limit))} disabled={adminClients.offset === 0 || adminClientLoading}>Назад</button><button className="secondary-button" onClick={() => changeClientPage(adminClients.offset + adminClients.limit)} disabled={adminClients.offset + adminClients.limit >= adminClients.total || adminClientLoading}>Дальше</button></div></div></>}
       </section>}
     </> : <>
       {activeSection === 'overview' && <>
