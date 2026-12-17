@@ -44,7 +44,12 @@ async function api<T>(path: string, token: string, init: RequestInit = {}): Prom
       if (detail === 'Administrator access required') throw new Error('Для этого действия нужна учётная запись администратора.')
       throw new Error('У вашей учётной записи нет прав для этого действия.')
     }
-    if (response.status === 422) throw new Error('Проверьте введённые значения и допустимые диапазоны.')
+    if (response.status === 422) {
+      if (detail.includes('Add a current body weight before generating a nutrition plan')) {
+        throw new Error('Для программы нужен актуальный замер веса. Добавьте его в разделе «Прогресс», затем попробуйте снова.')
+      }
+      throw new Error('Проверьте введённые значения и допустимые диапазоны.')
+    }
     throw new Error(detail || 'Не удалось выполнить запрос к серверу.')
   }
   if (response.status === 204) return undefined as T
@@ -525,9 +530,7 @@ export default function App() {
       setProgram(result); setSuccess(recalculate ? 'Программа обновлена по вашему профилю.' : 'Персональная программа готова.')
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : ''
-      setProgramError(message.includes('current body weight')
-        ? 'Добавьте вес в профиле, чтобы рассчитать план питания, затем попробуйте снова.'
-        : message || 'Не удалось создать программу.')
+      setProgramError(message || 'Не удалось создать программу.')
     } finally { setProgramLoading(false) }
   }
 
@@ -606,7 +609,7 @@ export default function App() {
       </section>}
       {activeSection === 'workouts' && <section className="workout-page">
         <div className="section-heading"><div><span className="eyebrow">ВАШ ПЛАН</span><h2>Тренировки и питание.</h2></div>{program && <button className="secondary-button" onClick={() => createProgram(true)} disabled={programLoading}>Пересчитать план</button>}</div>
-        {programError && <div className="notice" role="alert">{programError}</div>}
+        {programError && <div className="notice" role="alert">{programError}{programError.includes('актуальный замер веса') && <button type="button" className="secondary-button program-weight-link" onClick={() => setActiveSection('progress')}>Перейти к замерам веса ↗</button>}</div>}
         {programLoading ? <div className="empty-state">Загружаем вашу программу…</div> : program ? <>
           <div className="program-summary"><div><span className="eyebrow">ПЕРСОНАЛЬНАЯ ПРОГРАММА · ВЕРСИЯ {program.version}</span><h3>{program.name}</h3><p>План подобран под вашу цель, уровень и доступные тренировочные дни.</p></div><span className="program-days">{program.workout_days.length}<small>тренировок<br/>в неделю</small></span></div>
           <div className="workout-days">{program.workout_days.slice().sort((a, b) => a.day_of_week - b.day_of_week).map((day, index) => <article className="workout-day" key={day.id}><div className="workout-day-head"><span className="day-number">{String(index + 1).padStart(2, '0')}</span><div><span className="eyebrow">ТРЕНИРОВОЧНЫЙ ДЕНЬ</span><h3>{day.title}</h3></div><span className="day-weekday">ДЕНЬ {day.day_of_week}</span></div><div className="exercise-list">{day.workout_items.map(item => <div className="exercise-row" key={item.id}><span className="exercise-icon">↗</span><div className="exercise-name"><strong>{item.exercise.name}</strong><small>{item.exercise.muscle_group} · {item.exercise.description}</small></div><span className="exercise-dose">{item.sets} × {item.repetitions}<small>отдых {item.rest_seconds} сек.</small></span></div>)}</div></article>)}</div>
