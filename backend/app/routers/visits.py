@@ -1,16 +1,24 @@
-from datetime import datetime
+from datetime import date, datetime, time, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import get_current_client, get_current_user, require_admin
-from app.models import Client, User, Visit
+from app.models import Client, Membership, User, Visit
+from app.schemas.checkin import CheckInCodeRead, CheckInRequest
 from app.schemas.gym import VisitCreate, VisitRead
+from app.services.checkin import create_daily_checkin_code, is_valid_daily_checkin_code
 
 router = APIRouter(prefix="/visits", tags=["visits"])
 client_router = APIRouter(prefix="/client", tags=["client progress"])
 admin_router = APIRouter(prefix="/admin", tags=["admin visits"])
+
+
+@admin_router.get("/visits/checkin-qr", response_model=CheckInCodeRead)
+def get_daily_checkin_qr(_: User = Depends(require_admin)):
+    code, expires_at = create_daily_checkin_code()
+    return {"code": code, "expires_at": expires_at}
 
 
 @router.get("", response_model=list[VisitRead])
@@ -45,6 +53,47 @@ def list_my_visits(
         .limit(limit)
         .all()
     )
+
+
+@client_router.post("/visits/check-in", response_model=VisitRead, status_code=status.HTTP_201_CREATED)
+def check_in_with_qr(
+    payload: CheckInRequest,
+    client: Client = Depends(get_current_client),
+    db: Session = Depends(get_db),
+):
+    today = date.today()
+    if not is_valid_daily_checkin_code(payload.code, today):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This check-in QR code has expired or is invalid")
+
+    membership = db.query(Membership).filter(
+        Membership.client_id == client.id,
+        Membership.status == "active",
+        Membership.start_date <= today,
+        Membership.end_date >= today,
+    ).first()
+    if membership is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="An active membership is required to check in")
+
+    day_start = datetime.combine(today, time.min)
+    next_day = datetime.combine(today + timedelta(days=1), time.min)
+    existing_visit = db.query(Visit).filter(
+        Visit.client_id == client.id,
+        Visit.visited_at >= day_start,
+        Visit.visited_at < next_day,
+    ).first()
+    if existing_visit is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A visit has already been recorded for today")
+
+    visit = Visit(
+        client_id=client.id,
+        visited_at=datetime.now(),
+        duration_minutes=60,
+        created_by=None,
+    )
+    db.add(visit)
+    db.commit()
+    db.refresh(visit)
+    return visit
 
 
 @admin_router.get("/visits", response_model=list[VisitRead])

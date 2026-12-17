@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useState } from 'react'
+import { QRCodeSVG } from 'qrcode.react'
 
 type User = { id: number; email: string; role: string; registered_at: string }
 type Client = { id: number; full_name: string; goal: string; level: string; days_per_week: number; height_cm: number; weight_kg: number | null }
@@ -17,6 +18,7 @@ type AdminClient = { id: number; full_name: string; email: string; goal: string;
 type AdminClientPage = { items: AdminClient[]; total: number; limit: number; offset: number }
 type DashboardSummary = { active_clients: number; active_memberships: number; monthly_revenue: number; average_visits: number; new_clients: number; renewals: number }
 type AdminVisit = { id: number; client_id: number; visited_at: string; duration_minutes: number; created_by: number | null }
+type DailyCheckinCode = { code: string; expires_at: string }
 type ChurnRisk = { client_id: number; full_name: string; email: string; churn_probability: number }
 type ClientSegment = { client_id: number; cluster_id: number; segment: string; visits_per_week: number; average_visit_duration_minutes: number; days_since_last_visit: number; client_tenure_days: number; renewal_count: number }
 type ModelMetrics = { churn: { selected_model: string; train_rows: number; test_rows: number; models: Record<string, { accuracy: number; precision: number; recall: number; f1: number; roc_auc: number; confusion_matrix: number[][] }> } | null; segmentation: { clients: number; selected_k: number; selected_silhouette_score: number; candidate_metrics: { k: number; silhouette_score: number | null; inertia: number }[]; cluster_profiles: { cluster_id: number; segment: string; clients: number }[] } | null }
@@ -82,6 +84,8 @@ export default function App() {
   const [visitClients, setVisitClients] = useState<AdminClient[]>([])
   const [visitsLoading, setVisitsLoading] = useState(false)
   const [visitsError, setVisitsError] = useState('')
+  const [dailyCheckinCode, setDailyCheckinCode] = useState<DailyCheckinCode | null>(null)
+  const [checkinCodeError, setCheckinCodeError] = useState('')
   const [visitClientId, setVisitClientId] = useState('')
   const [visitFilterClientId, setVisitFilterClientId] = useState('')
   const [visitDuration, setVisitDuration] = useState('60')
@@ -148,6 +152,43 @@ export default function App() {
     void loadDashboard()
     return () => { cancelled = true }
   }, [token])
+
+  useEffect(() => {
+    const code = new URLSearchParams(window.location.search).get('checkin')
+    if (!token || !code) return
+    let cancelled = false
+    async function submitCheckin() {
+      setError('')
+      try {
+        await api<AdminVisit>('/client/visits/check-in', token, {
+          method: 'POST',
+          body: JSON.stringify({ code }),
+        })
+        if (!cancelled) setSuccess('Посещение отмечено. Хорошей тренировки!')
+      } catch (reason) {
+        if (!cancelled) {
+          const message = reason instanceof Error ? reason.message : ''
+          setError(message.includes('already been recorded')
+            ? 'Сегодня посещение уже отмечено.'
+            : message.includes('active membership')
+              ? 'Для отметки нужен действующий абонемент.'
+              : message.includes('expired or is invalid')
+                ? 'QR-код устарел. Попросите администратора обновить его.'
+                : message || 'Не удалось отметить посещение.')
+        }
+      } finally {
+        if (!cancelled) window.history.replaceState({}, '', `${window.location.pathname}${window.location.hash}`)
+      }
+    }
+    void submitCheckin()
+    return () => { cancelled = true }
+  }, [token])
+
+  useEffect(() => {
+    if (activeSection !== 'visits') return
+    const timer = window.setInterval(() => { void loadDailyCheckinCode() }, 60_000)
+    return () => window.clearInterval(timer)
+  }, [activeSection, token])
 
   async function signIn(event: FormEvent) {
     event.preventDefault(); setError(''); setBusy(true)
@@ -297,6 +338,13 @@ export default function App() {
       if (!visitClientId && clientsPage.items[0]) setVisitClientId(String(clientsPage.items[0].id))
     } catch (reason) { setVisitsError(reason instanceof Error ? reason.message : 'Не удалось загрузить журнал посещений.') }
     finally { setVisitsLoading(false) }
+    void loadDailyCheckinCode()
+  }
+
+  async function loadDailyCheckinCode() {
+    setCheckinCodeError('')
+    try { setDailyCheckinCode(await api<DailyCheckinCode>('/admin/visits/checkin-qr', token)) }
+    catch (reason) { setCheckinCodeError(reason instanceof Error ? reason.message : 'Не удалось получить QR-код.') }
   }
 
   async function openAdminVisits() {
@@ -423,6 +471,7 @@ export default function App() {
       {activeSection === 'visits' && <section className="visits-page">
         <div className="section-heading"><div><span className="eyebrow">CRM · ЖУРНАЛ</span><h2>Посещения зала.</h2></div><span className="section-count">ПОСЛЕДНИЕ {adminVisits.length}</span></div>
         {visitsError && <div className="notice" role="alert">{visitsError}</div>}
+        <section className="checkin-qr-card"><div className="checkin-qr-copy"><span className="eyebrow">ОТМЕТКА ПО QR-КОДУ</span><h3>Покажите код у входа.</h3><p>Клиент сканирует QR камерой телефона. Если он вошёл в GymAI и у него есть действующий абонемент, посещение отметится автоматически.</p><small>{dailyCheckinCode ? `Код действует до ${new Date(dailyCheckinCode.expires_at).toLocaleString('ru-RU', { hour: '2-digit', minute: '2-digit', day: 'numeric', month: 'long' })}` : 'Код обновляется каждый день.'}</small><button className="secondary-button" onClick={loadDailyCheckinCode} disabled={!dailyCheckinCode && Boolean(checkinCodeError)}>Обновить код</button>{checkinCodeError && <span className="checkin-qr-error" role="alert">Не удалось загрузить QR-код: {checkinCodeError}</span>}</div><div className="checkin-qr-image">{dailyCheckinCode ? <QRCodeSVG value={`${window.location.origin}${window.location.pathname}?checkin=${encodeURIComponent(dailyCheckinCode.code)}`} size={220} level="M" includeMargin aria-label="Ежедневный QR-код отметки посещения"/> : <div className="qr-placeholder">{checkinCodeError ? 'QR-код недоступен' : 'Загружаем код…'}</div>}</div></section>
         <div className="visits-layout"><section className="visit-form-card"><div className="section-heading compact"><div><span className="eyebrow">НОВАЯ ЗАПИСЬ</span><h3>Отметить визит.</h3></div></div><form className="visit-form" onSubmit={recordAdminVisit}><label htmlFor="visit-client">Клиент</label><select id="visit-client" value={visitClientId} onChange={event => setVisitClientId(event.target.value)} required><option value="">Выберите клиента</option>{visitClients.map(item => <option key={item.id} value={item.id}>{item.full_name} · {item.email}</option>)}</select><label htmlFor="visit-datetime">Дата и время</label><input id="visit-datetime" type="datetime-local" value={visitDateTime} onChange={event => setVisitDateTime(event.target.value)} required/><label htmlFor="visit-duration">Длительность, минут</label><input id="visit-duration" type="number" min="1" max="600" step="1" value={visitDuration} onChange={event => setVisitDuration(event.target.value)} required/><button className="primary-button" disabled={visitsLoading || visitClients.length === 0}>{visitsLoading ? 'Сохраняем…' : 'Зарегистрировать визит'} <span>↗</span></button>{visitClients.length === 0 && !visitsLoading && <small>Добавьте клиента, чтобы внести посещение.</small>}</form></section>
           <section className="visit-list-card"><div className="section-heading compact"><div><span className="eyebrow">ИСТОРИЯ ПОСЕЩЕНИЙ</span><h3>Последние визиты.</h3></div><form className="visit-filter" onSubmit={event => { event.preventDefault(); void loadAdminVisits(visitFilterClientId) }}><select aria-label="Фильтр по клиенту" value={visitFilterClientId} onChange={event => setVisitFilterClientId(event.target.value)}><option value="">Все клиенты</option>{visitClients.map(item => <option key={item.id} value={item.id}>{item.full_name}</option>)}</select><button className="secondary-button" disabled={visitsLoading}>Фильтр</button></form></div>
             {visitsLoading ? <div className="empty-state">Загружаем журнал…</div> : adminVisits.length === 0 ? <div className="crm-empty">Посещений пока нет.</div> : <div className="visit-list">{adminVisits.map(visit => { const client = visitClients.find(item => item.id === visit.client_id); return <article className="visit-row" key={visit.id}><span className="visit-icon">◷</span><div className="visit-client"><strong>{client?.full_name ?? `Клиент #${visit.client_id}`}</strong><small>{client?.email ?? ''}</small></div><div className="visit-time"><strong>{new Date(visit.visited_at).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short', year: 'numeric' })}</strong><small>{new Date(visit.visited_at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}</small></div><span className="visit-duration">{visit.duration_minutes} мин.</span></article>})}</div>}
