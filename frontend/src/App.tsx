@@ -16,6 +16,7 @@ type WeeklyTask = { id: number; title: string; description: string; is_completed
 type AdminClient = { id: number; full_name: string; email: string; goal: string; level: string; days_per_week: number; membership: { id: number; name: string; start_date: string; end_date: string; status: string; renewed: boolean } | null; last_visit: { visited_at: string; duration_minutes: number } | null }
 type AdminClientPage = { items: AdminClient[]; total: number; limit: number; offset: number }
 type DashboardSummary = { active_clients: number; active_memberships: number; monthly_revenue: number; average_visits: number; new_clients: number; renewals: number }
+type AdminVisit = { id: number; client_id: number; visited_at: string; duration_minutes: number; created_by: number | null }
 
 async function api<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
@@ -55,7 +56,7 @@ export default function App() {
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [busy, setBusy] = useState(false)
-  const [activeSection, setActiveSection] = useState<'overview' | 'workouts' | 'progress' | 'clients' | 'dashboard'>('overview')
+  const [activeSection, setActiveSection] = useState<'overview' | 'workouts' | 'progress' | 'clients' | 'dashboard' | 'visits'>('overview')
   const [program, setProgram] = useState<WorkoutProgram | null>(null)
   const [programLoading, setProgramLoading] = useState(false)
   const [programError, setProgramError] = useState('')
@@ -73,6 +74,17 @@ export default function App() {
   const [dashboardSummary, setDashboardSummary] = useState<DashboardSummary | null>(null)
   const [dashboardLoading, setDashboardLoading] = useState(false)
   const [dashboardError, setDashboardError] = useState('')
+  const [adminVisits, setAdminVisits] = useState<AdminVisit[]>([])
+  const [visitClients, setVisitClients] = useState<AdminClient[]>([])
+  const [visitsLoading, setVisitsLoading] = useState(false)
+  const [visitsError, setVisitsError] = useState('')
+  const [visitClientId, setVisitClientId] = useState('')
+  const [visitFilterClientId, setVisitFilterClientId] = useState('')
+  const [visitDuration, setVisitDuration] = useState('60')
+  const [visitDateTime, setVisitDateTime] = useState(() => {
+    const localTime = new Date(Date.now() - new Date().getTimezoneOffset() * 60000)
+    return localTime.toISOString().slice(0, 16)
+  })
 
   async function loadMembershipTypes(accessToken = token) {
     const types = await api<MembershipType[]>('/membership-types', accessToken)
@@ -255,6 +267,38 @@ export default function App() {
     finally { setDashboardLoading(false) }
   }
 
+  async function loadAdminVisits(clientId = visitFilterClientId) {
+    setVisitsLoading(true); setVisitsError('')
+    const query = new URLSearchParams({ limit: '100', offset: '0' })
+    if (clientId) query.set('client_id', clientId)
+    try {
+      const [visits, clientsPage] = await Promise.all([
+        api<AdminVisit[]>(`/admin/visits?${query.toString()}`, token),
+        api<AdminClientPage>('/admin/clients?limit=200&offset=0', token),
+      ])
+      setAdminVisits(visits); setVisitClients(clientsPage.items)
+      if (!visitClientId && clientsPage.items[0]) setVisitClientId(String(clientsPage.items[0].id))
+    } catch (reason) { setVisitsError(reason instanceof Error ? reason.message : 'Не удалось загрузить журнал посещений.') }
+    finally { setVisitsLoading(false) }
+  }
+
+  async function openAdminVisits() {
+    setActiveSection('visits')
+    await loadAdminVisits()
+  }
+
+  async function recordAdminVisit(event: FormEvent) {
+    event.preventDefault(); setVisitsError('')
+    if (!visitClientId) { setVisitsError('Сначала добавьте клиента в систему.'); return }
+    setVisitsLoading(true)
+    try {
+      await api<AdminVisit>('/admin/visits', token, { method: 'POST', body: JSON.stringify({ client_id: Number(visitClientId), duration_minutes: Number(visitDuration), visited_at: new Date(visitDateTime).toISOString() }) })
+      setSuccess('Посещение добавлено в журнал.')
+      await loadAdminVisits()
+    } catch (reason) { setVisitsError(reason instanceof Error ? reason.message : 'Не удалось зарегистрировать посещение.') }
+    finally { setVisitsLoading(false) }
+  }
+
   function submitClientFilters(event: FormEvent) {
     event.preventDefault()
     void loadAdminClients(0)
@@ -300,7 +344,7 @@ export default function App() {
   if (!token) return <main className="login-shell"><section className="login-card"><div className="brand"><span className="brand-mark">G</span><span>GYM<span className="brand-ai">AI</span></span></div><p className="eyebrow">ЛИЧНЫЙ КАБИНЕТ</p><h1>Сильнее<br />с каждым днём.</h1><p className="login-copy">Тренировки, цели и прогресс — в одном месте.</p><form onSubmit={signIn}><label htmlFor="email">Электронная почта</label><input id="email" type="email" autoComplete="email" placeholder="you@example.com" value={email} onChange={e => setEmail(e.target.value)} required /><label htmlFor="password">Пароль</label><input id="password" type="password" autoComplete="current-password" placeholder="Введите пароль" value={password} onChange={e => setPassword(e.target.value)} required />{error && <p className="error">{error}</p>}<button className="primary-button" disabled={busy}>{busy ? 'Входим…' : 'Войти в кабинет'} <span>↗</span></button></form><p className="login-foot">Войдите с аккаунтом клиента или администратора.</p></section><aside className="login-art"><div className="art-orbit orbit-one"/><div className="art-orbit orbit-two"/><div className="art-caption"><span className="live-dot"/> ТВОЙ ПУТЬ НАЧИНАЕТСЯ ЗДЕСЬ</div><div className="art-stat"><span>01</span><div><strong>Цель задаёт направление</strong><small>Планируй. Тренируйся. Расти.</small></div><span className="art-arrow">↗</span></div><div className="art-figure">G<span>.</span></div></aside></main>
 
   const isAdmin = user?.role === 'admin'
-  return <div className="app-shell"><aside className="sidebar"><div className="brand"><span className="brand-mark">G</span><span>GYM<span className="brand-ai">AI</span></span></div><p className="nav-label">МЕНЮ</p><button className={`nav-item ${activeSection === 'overview' ? 'active' : ''}`} onClick={() => setActiveSection('overview')}><span>▦</span>{isAdmin ? 'Абонементы' : 'Обзор'}</button>{isAdmin && <><button className={`nav-item ${activeSection === 'dashboard' ? 'active' : ''}`} onClick={openAdminDashboard}><span>▤</span> Аналитика</button><button className={`nav-item ${activeSection === 'clients' ? 'active' : ''}`} onClick={openAdminClients}><span>♙</span> Клиенты</button></>}{!isAdmin && <><button className={`nav-item ${activeSection === 'workouts' ? 'active' : ''}`} onClick={openWorkouts}><span>◷</span> Тренировки</button><button className={`nav-item ${activeSection === 'progress' ? 'active' : ''}`} onClick={openProgress}><span>⌁</span> Прогресс</button></>}<div className="sidebar-bottom"><div className="help-card"><span className="help-icon">✳</span><strong>{isAdmin ? 'Управляйте предложением' : 'Твой темп —'}<br />{isAdmin ? 'зала' : 'твой результат'}</strong><p>{isAdmin ? 'Создавайте и обновляйте абонементы.' : 'Регулярность важнее идеала.'}</p></div><button className="profile-mini" onClick={signOut}><span className="avatar">{isAdmin ? 'A' : client?.full_name?.[0] ?? 'G'}</span><span><strong>{isAdmin ? 'Администратор' : client?.full_name ?? 'Участник GymAI'}</strong><small>Выйти из аккаунта</small></span><span className="logout">↗</span></button></div></aside><main className="dashboard"><header className="topbar"><div><span className="breadcrumb">GYMAI <span>/</span> {isAdmin ? 'АДМИНИСТРИРОВАНИЕ' : 'ЛИЧНЫЙ КАБИНЕТ'}</span><h1>{isAdmin ? 'Управление абонементами' : `Добро пожаловать${client ? `, ${client.full_name.split(' ')[0]}` : ''}`} <span className="wave">✳</span></h1></div><div className="top-actions"><span className="today"><span className="live-dot"/> {isAdmin ? 'ПАНЕЛЬ АДМИНИСТРАТОРА' : 'ВАШ ПРОФИЛЬ'}</span><span className="avatar avatar-top">{isAdmin ? 'A' : client?.full_name?.[0] ?? 'G'}</span></div></header>
+  return <div className="app-shell"><aside className="sidebar"><div className="brand"><span className="brand-mark">G</span><span>GYM<span className="brand-ai">AI</span></span></div><p className="nav-label">МЕНЮ</p><button className={`nav-item ${activeSection === 'overview' ? 'active' : ''}`} onClick={() => setActiveSection('overview')}><span>▦</span>{isAdmin ? 'Абонементы' : 'Обзор'}</button>{isAdmin && <><button className={`nav-item ${activeSection === 'dashboard' ? 'active' : ''}`} onClick={openAdminDashboard}><span>▤</span> Аналитика</button><button className={`nav-item ${activeSection === 'clients' ? 'active' : ''}`} onClick={openAdminClients}><span>♙</span> Клиенты</button><button className={`nav-item ${activeSection === 'visits' ? 'active' : ''}`} onClick={openAdminVisits}><span>◷</span> Посещения</button></>}{!isAdmin && <><button className={`nav-item ${activeSection === 'workouts' ? 'active' : ''}`} onClick={openWorkouts}><span>◷</span> Тренировки</button><button className={`nav-item ${activeSection === 'progress' ? 'active' : ''}`} onClick={openProgress}><span>⌁</span> Прогресс</button></>}<div className="sidebar-bottom"><div className="help-card"><span className="help-icon">✳</span><strong>{isAdmin ? 'Управляйте предложением' : 'Твой темп —'}<br />{isAdmin ? 'зала' : 'твой результат'}</strong><p>{isAdmin ? 'Создавайте и обновляйте абонементы.' : 'Регулярность важнее идеала.'}</p></div><button className="profile-mini" onClick={signOut}><span className="avatar">{isAdmin ? 'A' : client?.full_name?.[0] ?? 'G'}</span><span><strong>{isAdmin ? 'Администратор' : client?.full_name ?? 'Участник GymAI'}</strong><small>Выйти из аккаунта</small></span><span className="logout">↗</span></button></div></aside><main className="dashboard"><header className="topbar"><div><span className="breadcrumb">GYMAI <span>/</span> {isAdmin ? 'АДМИНИСТРИРОВАНИЕ' : 'ЛИЧНЫЙ КАБИНЕТ'}</span><h1>{isAdmin ? 'Управление абонементами' : `Добро пожаловать${client ? `, ${client.full_name.split(' ')[0]}` : ''}`} <span className="wave">✳</span></h1></div><div className="top-actions"><span className="today"><span className="live-dot"/> {isAdmin ? 'ПАНЕЛЬ АДМИНИСТРАТОРА' : 'ВАШ ПРОФИЛЬ'}</span><span className="avatar avatar-top">{isAdmin ? 'A' : client?.full_name?.[0] ?? 'G'}</span></div></header>
     {error && <div className="notice" role="alert">{error}</div>}{success && <div className="success-notice" role="status">{success}</div>}
     {isAdmin ? <>
       {activeSection === 'overview' && <>
@@ -315,6 +359,15 @@ export default function App() {
           <div className="admin-summary-grid"><article className="summary-card summary-highlight"><span className="summary-icon">♙</span><span className="eyebrow">АКТИВНЫЕ КЛИЕНТЫ</span><strong>{dashboardSummary.active_clients}</strong><small>с действующим абонементом</small></article><article className="summary-card"><span className="summary-icon">▤</span><span className="eyebrow">АБОНЕМЕНТЫ</span><strong>{dashboardSummary.active_memberships}</strong><small>активно сейчас</small></article><article className="summary-card"><span className="summary-icon">↗</span><span className="eyebrow">ВЫРУЧКА ЗА МЕСЯЦ</span><strong>{dashboardSummary.monthly_revenue.toLocaleString('ru-RU', { maximumFractionDigits: 0 })}<small> сом</small></strong><small>по зарегистрированным оплатам</small></article><article className="summary-card"><span className="summary-icon">◷</span><span className="eyebrow">ПОСЕЩАЕМОСТЬ</span><strong>{dashboardSummary.average_visits}</strong><small>визита на активного клиента в среднем</small></article><article className="summary-card"><span className="summary-icon">＋</span><span className="eyebrow">НОВЫЕ КЛИЕНТЫ</span><strong>{dashboardSummary.new_clients}</strong><small>зарегистрировались в этом месяце</small></article><article className="summary-card"><span className="summary-icon">✓</span><span className="eyebrow">ПРОДЛЕНИЯ</span><strong>{dashboardSummary.renewals}</strong><small>абонементов продлено в этом месяце</small></article></div>
           <div className="analytics-footnote"><span className="live-dot"/> Данные обновлены по текущей базе GymAI. Выручка включает только оплаты, зарегистрированные в системе.</div>
         </>}
+      </section>}
+      {activeSection === 'visits' && <section className="visits-page">
+        <div className="section-heading"><div><span className="eyebrow">CRM · ЖУРНАЛ</span><h2>Посещения зала.</h2></div><span className="section-count">ПОСЛЕДНИЕ {adminVisits.length}</span></div>
+        {visitsError && <div className="notice" role="alert">{visitsError}</div>}
+        <div className="visits-layout"><section className="visit-form-card"><div className="section-heading compact"><div><span className="eyebrow">НОВАЯ ЗАПИСЬ</span><h3>Отметить визит.</h3></div></div><form className="visit-form" onSubmit={recordAdminVisit}><label htmlFor="visit-client">Клиент</label><select id="visit-client" value={visitClientId} onChange={event => setVisitClientId(event.target.value)} required><option value="">Выберите клиента</option>{visitClients.map(item => <option key={item.id} value={item.id}>{item.full_name} · {item.email}</option>)}</select><label htmlFor="visit-datetime">Дата и время</label><input id="visit-datetime" type="datetime-local" value={visitDateTime} onChange={event => setVisitDateTime(event.target.value)} required/><label htmlFor="visit-duration">Длительность, минут</label><input id="visit-duration" type="number" min="1" max="600" step="1" value={visitDuration} onChange={event => setVisitDuration(event.target.value)} required/><button className="primary-button" disabled={visitsLoading || visitClients.length === 0}>{visitsLoading ? 'Сохраняем…' : 'Зарегистрировать визит'} <span>↗</span></button>{visitClients.length === 0 && !visitsLoading && <small>Добавьте клиента, чтобы внести посещение.</small>}</form></section>
+          <section className="visit-list-card"><div className="section-heading compact"><div><span className="eyebrow">ИСТОРИЯ ПОСЕЩЕНИЙ</span><h3>Последние визиты.</h3></div><form className="visit-filter" onSubmit={event => { event.preventDefault(); void loadAdminVisits(visitFilterClientId) }}><select aria-label="Фильтр по клиенту" value={visitFilterClientId} onChange={event => setVisitFilterClientId(event.target.value)}><option value="">Все клиенты</option>{visitClients.map(item => <option key={item.id} value={item.id}>{item.full_name}</option>)}</select><button className="secondary-button" disabled={visitsLoading}>Фильтр</button></form></div>
+            {visitsLoading ? <div className="empty-state">Загружаем журнал…</div> : adminVisits.length === 0 ? <div className="crm-empty">Посещений пока нет.</div> : <div className="visit-list">{adminVisits.map(visit => { const client = visitClients.find(item => item.id === visit.client_id); return <article className="visit-row" key={visit.id}><span className="visit-icon">◷</span><div className="visit-client"><strong>{client?.full_name ?? `Клиент #${visit.client_id}`}</strong><small>{client?.email ?? ''}</small></div><div className="visit-time"><strong>{new Date(visit.visited_at).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short', year: 'numeric' })}</strong><small>{new Date(visit.visited_at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}</small></div><span className="visit-duration">{visit.duration_minutes} мин.</span></article>})}</div>}
+            {adminVisits.length === 100 && <small className="visit-limit-note">Показаны последние 100 записей.</small>}
+          </section></div>
       </section>}
       {activeSection === 'clients' && <section className="crm-clients">
         <div className="section-heading"><div><span className="eyebrow">CRM · КАРТОТЕКА</span><h2>Клиенты зала.</h2></div><span className="section-count">{adminClients?.total ?? 0} ВСЕГО</span></div>
