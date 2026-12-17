@@ -13,6 +13,8 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(256))
     role: Mapped[str] = mapped_column(String(32), default="client")
+    display_name: Mapped[str] = mapped_column(String(200), default="")
+    avatar_data: Mapped[str | None] = mapped_column(Text, nullable=True)
     registered_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     client: Mapped["Client"] = relationship(back_populates="user", uselist=False)
 

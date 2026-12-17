@@ -2,7 +2,7 @@ import { FormEvent, useEffect, useRef, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import type { IScannerControls } from '@zxing/browser'
 
-type User = { id: number; email: string; role: string; registered_at: string }
+type User = { id: number; email: string; role: string; registered_at: string; full_name: string; avatar_data: string | null }
 type Client = { id: number; full_name: string; goal: string; level: string; days_per_week: number; height_cm: number; weight_kg: number | null }
 type MembershipType = { id: number; name: string; duration_days: number; price: number; is_active: boolean }
 type Membership = { id: number; membership_type_id: number; start_date: string; end_date: string; status: string; renewed: boolean }
@@ -77,7 +77,11 @@ export default function App() {
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [busy, setBusy] = useState(false)
-  const [activeSection, setActiveSection] = useState<'overview' | 'workouts' | 'progress' | 'checkin' | 'clients' | 'dashboard' | 'visits' | 'ml' | 'forecast'>('overview')
+  const [activeSection, setActiveSection] = useState<'overview' | 'workouts' | 'progress' | 'checkin' | 'clients' | 'dashboard' | 'visits' | 'ml' | 'forecast' | 'account'>('overview')
+  const [accountName, setAccountName] = useState('')
+  const [accountCurrentPassword, setAccountCurrentPassword] = useState('')
+  const [accountNewPassword, setAccountNewPassword] = useState('')
+  const [accountAvatar, setAccountAvatar] = useState<string | null>(null)
   const [program, setProgram] = useState<WorkoutProgram | null>(null)
   const [programLoading, setProgramLoading] = useState(false)
   const [programError, setProgramError] = useState('')
@@ -210,6 +214,8 @@ export default function App() {
         const currentUser = await api<User>('/auth/me', token)
         if (cancelled) return
         setUser(currentUser)
+        setAccountName(currentUser.full_name)
+        setAccountAvatar(currentUser.avatar_data)
         if (currentUser.role === 'admin') {
           const types = await api<MembershipType[]>('/membership-types', token)
           if (!cancelled) setMembershipTypes(types)
@@ -300,7 +306,38 @@ export default function App() {
   }
 
   function confirmSignOut() {
-    if (window.confirm('Вы действительно хотите выйти из аккаунта?')) signOut()
+    if (window.confirm('Выйти из аккаунта?')) signOut()
+  }
+
+  async function saveAccount(event: FormEvent) {
+    event.preventDefault(); setBusy(true); setError(''); setSuccess('')
+    try {
+      const updated = await api<User>('/auth/account', token, { method: 'PUT', body: JSON.stringify({
+        full_name: accountName.trim(), avatar_data: accountAvatar,
+        ...(accountNewPassword ? { current_password: accountCurrentPassword, new_password: accountNewPassword } : {}),
+      }) })
+      setUser(updated)
+      if (client) setClient({ ...client, full_name: updated.full_name })
+      setAccountName(updated.full_name); setAccountAvatar(updated.avatar_data)
+      setAccountCurrentPassword(''); setAccountNewPassword('')
+      setSuccess('Настройки аккаунта сохранены.')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось сохранить настройки аккаунта.') }
+    finally { setBusy(false) }
+  }
+
+  async function selectAccountPhoto(file?: File) {
+    if (!file) return
+    if (!file.type.startsWith('image/')) { setError('Выберите файл изображения.'); return }
+    const image = new Image()
+    image.onload = () => {
+      const canvas = document.createElement('canvas')
+      const scale = Math.min(1, 480 / Math.max(image.width, image.height))
+      canvas.width = Math.round(image.width * scale); canvas.height = Math.round(image.height * scale)
+      canvas.getContext('2d')?.drawImage(image, 0, 0, canvas.width, canvas.height)
+      setAccountAvatar(canvas.toDataURL('image/jpeg', 0.82)); setError('')
+    }
+    image.onerror = () => setError('Не удалось открыть это изображение.')
+    image.src = URL.createObjectURL(file)
   }
 
   function startEdit(item: MembershipType) {
@@ -544,7 +581,7 @@ export default function App() {
   if (!token) return <main className="login-shell"><section className="login-card"><div className="brand"><span className="brand-mark">G</span><span>GYM<span className="brand-ai">AI</span></span></div><p className="eyebrow">ЛИЧНЫЙ КАБИНЕТ</p><h1>Сильнее<br />с каждым днём.</h1><p className="login-copy">Тренировки, цели и прогресс — в одном месте.</p><form onSubmit={signIn}><label htmlFor="email">Электронная почта</label><input id="email" type="email" autoComplete="email" placeholder="you@example.com" value={email} onChange={e => setEmail(e.target.value)} required /><label htmlFor="password">Пароль</label><input id="password" type="password" autoComplete="current-password" placeholder="Введите пароль" value={password} onChange={e => setPassword(e.target.value)} required />{error && <p className="error">{error}</p>}<button className="primary-button" disabled={busy}>{busy ? 'Входим…' : 'Войти в кабинет'} <span>↗</span></button></form><p className="login-foot">Войдите с аккаунтом клиента или администратора.</p></section><aside className="login-art"><div className="art-orbit orbit-one"/><div className="art-orbit orbit-two"/><div className="art-caption"><span className="live-dot"/> ТВОЙ ПУТЬ НАЧИНАЕТСЯ ЗДЕСЬ</div><div className="art-stat"><span>01</span><div><strong>Цель задаёт направление</strong><small>Планируй. Тренируйся. Расти.</small></div><span className="art-arrow">↗</span></div><div className="art-figure">G<span>.</span></div></aside></main>
 
   const isAdmin = user?.role === 'admin'
-  return <div className="app-shell"><aside className="sidebar"><div className="brand"><span className="brand-mark">G</span><span>GYM<span className="brand-ai">AI</span></span></div><nav className="nav-list"><p className="nav-label">МЕНЮ</p><button className={`nav-item ${activeSection === 'overview' ? 'active' : ''}`} onClick={() => setActiveSection('overview')}><span>▦</span>{isAdmin ? 'Абонементы' : 'Обзор'}</button>{isAdmin && <><button className={`nav-item ${activeSection === 'dashboard' ? 'active' : ''}`} onClick={openAdminDashboard}><span>▤</span> Аналитика</button><button className={`nav-item ${activeSection === 'clients' ? 'active' : ''}`} onClick={openAdminClients}><span>♙</span> Клиенты</button><button className={`nav-item ${activeSection === 'visits' ? 'active' : ''}`} onClick={openAdminVisits}><span>◷</span> Посещения</button><button className={`nav-item ${activeSection === 'ml' ? 'active' : ''}`} onClick={openMlAnalytics}><span>⌁</span> ML-аналитика</button><button className={`nav-item ${activeSection === 'forecast' ? 'active' : ''}`} onClick={openForecast}><span>↗</span> Прогноз</button></>}{!isAdmin && <><button className={activeSection === 'checkin' ? 'nav-item active' : 'nav-item'} onClick={() => setActiveSection('checkin')}><span>▣</span>Отметить визит</button><button className={`nav-item ${activeSection === 'workouts' ? 'active' : ''}`} onClick={openWorkouts}><span>◷</span> Тренировки</button><button className={`nav-item ${activeSection === 'progress' ? 'active' : ''}`} onClick={openProgress}><span>⌁</span> Прогресс</button></>}</nav><div className="sidebar-bottom"><div className="help-card"><span className="help-icon">✳</span><strong>{isAdmin ? 'Управляйте предложением' : 'Твой темп —'}<br />{isAdmin ? 'зала' : 'твой результат'}</strong><p>{isAdmin ? 'Создавайте и обновляйте абонементы.' : 'Регулярность важнее идеала.'}</p></div><button className="profile-mini" onClick={confirmSignOut}><span className="avatar">{isAdmin ? 'A' : client?.full_name?.[0] ?? 'G'}</span><span><strong>{isAdmin ? 'Администратор' : client?.full_name ?? 'Участник GymAI'}</strong><small>Выйти из аккаунта</small></span><span className="logout">↗</span></button></div></aside><main className="dashboard"><header className="topbar"><div><span className="breadcrumb">GYMAI <span>/</span> {isAdmin ? 'АДМИНИСТРИРОВАНИЕ' : 'ЛИЧНЫЙ КАБИНЕТ'}</span><h1>{isAdmin ? 'Управление абонементами' : `Добро пожаловать${client ? `, ${client.full_name.split(' ')[0]}` : ''}`} <span className="wave">✳</span></h1></div><div className="top-actions"><span className="today"><span className="live-dot"/> {isAdmin ? 'ПАНЕЛЬ АДМИНИСТРАТОРА' : 'ВАШ ПРОФИЛЬ'}</span><span className="avatar avatar-top">{isAdmin ? 'A' : client?.full_name?.[0] ?? 'G'}</span></div></header>
+  return <div className="app-shell"><aside className="sidebar"><div className="brand"><span className="brand-mark">G</span><span>GYM<span className="brand-ai">AI</span></span></div><nav className="nav-list"><p className="nav-label">МЕНЮ</p><button className={`nav-item ${activeSection === 'overview' ? 'active' : ''}`} onClick={() => setActiveSection('overview')}><span>▦</span>{isAdmin ? 'Абонементы' : 'Обзор'}</button>{isAdmin && <><button className={`nav-item ${activeSection === 'dashboard' ? 'active' : ''}`} onClick={openAdminDashboard}><span>▤</span> Аналитика</button><button className={`nav-item ${activeSection === 'clients' ? 'active' : ''}`} onClick={openAdminClients}><span>♙</span> Клиенты</button><button className={`nav-item ${activeSection === 'visits' ? 'active' : ''}`} onClick={openAdminVisits}><span>◷</span> Посещения</button><button className={`nav-item ${activeSection === 'ml' ? 'active' : ''}`} onClick={openMlAnalytics}><span>⌁</span> ML-аналитика</button><button className={`nav-item ${activeSection === 'forecast' ? 'active' : ''}`} onClick={openForecast}><span>↗</span> Прогноз</button></>}{!isAdmin && <><button className={activeSection === 'checkin' ? 'nav-item active' : 'nav-item'} onClick={() => setActiveSection('checkin')}><span>▣</span>Отметить визит</button><button className={`nav-item ${activeSection === 'workouts' ? 'active' : ''}`} onClick={openWorkouts}><span>◷</span> Тренировки</button><button className={`nav-item ${activeSection === 'progress' ? 'active' : ''}`} onClick={openProgress}><span>⌁</span> Прогресс</button></>}</nav><div className="sidebar-bottom"><div className="help-card"><span className="help-icon">✳</span><strong>{isAdmin ? 'Управляйте предложением' : 'Твой темп —'}<br />{isAdmin ? 'зала' : 'твой результат'}</strong><p>{isAdmin ? 'Создавайте и обновляйте абонементы.' : 'Регулярность важнее идеала.'}</p></div><button className="profile-mini" onClick={() => setActiveSection('account')}><span className="avatar">{accountAvatar ? <img src={accountAvatar} alt="Profile" /> : (accountName?.[0] ?? "G")}</span><span><strong>{accountName || (isAdmin ? 'Администратор' : client?.full_name ?? 'Участник GymAI')}</strong><small>Настройки аккаунта</small></span><span className="logout">↗</span></button></div></aside><main className="dashboard"><header className="topbar"><div><span className="breadcrumb">GYMAI <span>/</span> {isAdmin ? 'АДМИНИСТРИРОВАНИЕ' : 'ЛИЧНЫЙ КАБИНЕТ'}</span><h1>{isAdmin ? 'Управление абонементами' : `Добро пожаловать${client ? `, ${client.full_name.split(' ')[0]}` : ''}`} <span className="wave">✳</span></h1></div><div className="top-actions"><span className="today"><span className="live-dot"/> {isAdmin ? 'ПАНЕЛЬ АДМИНИСТРАТОРА' : 'ВАШ ПРОФИЛЬ'}</span><span className="avatar avatar-top">{accountAvatar ? <img src={accountAvatar} alt="Profile" /> : (accountName?.[0] ?? "G")}</span></div></header>
     {error && <div className="notice" role="alert">{error}</div>}{success && <div className="success-notice" role="status">{success}</div>}
     {isAdmin ? <>
       {activeSection === 'overview' && <>
@@ -634,5 +671,18 @@ export default function App() {
         </>}
       </section>}
     </>}
-    <footer className="dashboard-footer"><span>GYMAI <span className="footer-dot">✳</span> ДВИГАЙСЯ В СВОЁМ ТЕМПЕ</span><span>МЕНЬШЕ ШУМА. БОЛЬШЕ ДВИЖЕНИЯ.</span></footer></main></div>
+          {activeSection === 'account' && <section className="account-page">
+        <div className="section-heading"><div><span className="eyebrow">ЛИЧНЫЙ КАБИНЕТ</span><h2>Настройки аккаунта.</h2></div></div>
+        <form className="account-card" onSubmit={saveAccount}>
+          <div className="account-photo-row"><div className="account-photo">{accountAvatar ? <img src={accountAvatar} alt="Фото профиля" /> : <span>{accountName?.[0] ?? 'G'}</span>}</div><div><strong>Фото профиля</strong><p>Изображение автоматически уменьшается перед сохранением.</p><label className="secondary-button account-upload">Выбрать фото<input type="file" accept="image/jpeg,image/png,image/webp" onChange={event => void selectAccountPhoto(event.target.files?.[0])} /></label>{accountAvatar && <button type="button" className="text-button" onClick={() => setAccountAvatar(null)}>Удалить фото</button>}</div></div>
+          <label htmlFor="account-name">Имя</label><input id="account-name" value={accountName} onChange={event => setAccountName(event.target.value)} minLength={2} maxLength={200} required />
+          <label htmlFor="account-email">Электронная почта</label><input id="account-email" type="email" value={user?.email ?? ''} readOnly />
+          <h3>Сменить пароль</h3><p className="account-hint">Оставьте поля пустыми, если не хотите менять пароль.</p>
+          <label htmlFor="account-current-password">Текущий пароль</label><input id="account-current-password" type="password" autoComplete="current-password" minLength={8} value={accountCurrentPassword} onChange={event => setAccountCurrentPassword(event.target.value)} />
+          <label htmlFor="account-new-password">Новый пароль</label><input id="account-new-password" type="password" autoComplete="new-password" minLength={8} maxLength={128} value={accountNewPassword} onChange={event => setAccountNewPassword(event.target.value)} />
+          <button className="primary-button" disabled={busy}>{busy ? 'Сохраняем…' : 'Сохранить настройки'} <span>↗</span></button>
+        </form>
+        <section className="account-logout"><div><strong>Выход из аккаунта</strong><p>Потребуется снова войти с электронной почтой и паролем.</p></div><button type="button" className="danger-button" onClick={confirmSignOut}>Выйти</button></section>
+      </section>}
+<footer className="dashboard-footer"><span>GYMAI <span className="footer-dot">✳</span> ДВИГАЙСЯ В СВОЁМ ТЕМПЕ</span><span>МЕНЬШЕ ШУМА. БОЛЬШЕ ДВИЖЕНИЯ.</span></footer></main></div>
 }
