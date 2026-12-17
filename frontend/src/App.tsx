@@ -15,6 +15,7 @@ type WorkoutProgram = {
 }
 type ProgressData = { weight_history: { id: number; measured_at: string; weight_kg: number; body_fat_percent: number | null }[]; completed_tasks: number; total_tasks: number; task_completion_percent: number; visits_count: number; visits_this_week: number }
 type WeeklyTask = { id: number; title: string; description: string; is_completed: boolean; completed: boolean; week_start: string }
+type PersonalTask = { id: number; title: string; description: string; due_date: string | null; priority: 'low' | 'normal' | 'high'; is_completed: boolean; created_at: string; completed_at: string | null }
 type AdminClient = { id: number; full_name: string; email: string; birth_date: string; gender: string; height_cm: number; goal: string; level: string; days_per_week: number; membership: { id: number; name: string; start_date: string; end_date: string; status: string; renewed: boolean } | null; last_visit: { visited_at: string; duration_minutes: number } | null }
 type AdminClientForm = { email: string; password: string; full_name: string; birth_date: string; gender: string; height_cm: string; goal: string; level: string; days_per_week: string }
 type AdminClientPage = { items: AdminClient[]; total: number; limit: number; offset: number }
@@ -89,6 +90,12 @@ export default function App() {
   const [programError, setProgramError] = useState('')
   const [progress, setProgress] = useState<ProgressData | null>(null)
   const [weeklyTasks, setWeeklyTasks] = useState<WeeklyTask[]>([])
+  const [personalTasks, setPersonalTasks] = useState<PersonalTask[]>([])
+  const [personalTaskTitle, setPersonalTaskTitle] = useState('')
+  const [personalTaskDescription, setPersonalTaskDescription] = useState('')
+  const [personalTaskDueDate, setPersonalTaskDueDate] = useState('')
+  const [personalTaskPriority, setPersonalTaskPriority] = useState<'low' | 'normal' | 'high'>('normal')
+  const [editingPersonalTaskId, setEditingPersonalTaskId] = useState<number | null>(null)
   const [progressLoading, setProgressLoading] = useState(false)
   const [progressError, setProgressError] = useState('')
   const [metricWeight, setMetricWeight] = useState('')
@@ -306,7 +313,7 @@ export default function App() {
   function signOut() {
     localStorage.removeItem('gymai_token'); setToken(''); setUser(null); setClient(null)
     setMembershipTypes([]); setEditingId(null); setForm(emptyForm); setProfileForm(emptyProfileForm)
-    setProgram(null); setActiveSection('overview'); setProgramError(''); setProgress(null); setWeeklyTasks([])
+    setProgram(null); setActiveSection('overview'); setProgramError(''); setProgress(null); setWeeklyTasks([]); setPersonalTasks([])
     setMyMemberships([]); setPurchasingId(null); setEditingProfile(false); setError(''); setSuccess('')
   }
 
@@ -424,11 +431,12 @@ export default function App() {
   async function loadProgress() {
     setProgressLoading(true); setProgressError('')
     try {
-      const [summary, tasks] = await Promise.all([
+      const [summary, tasks, personal] = await Promise.all([
         api<ProgressData>('/client/progress', token),
         api<WeeklyTask[]>('/client/tasks', token),
+        api<PersonalTask[]>('/client/personal-tasks', token),
       ])
-      setProgress(summary); setWeeklyTasks(tasks)
+      setProgress(summary); setWeeklyTasks(tasks); setPersonalTasks(personal)
     } catch (reason) { setProgressError(reason instanceof Error ? reason.message : 'Не удалось загрузить прогресс.') }
     finally { setProgressLoading(false) }
   }
@@ -602,6 +610,40 @@ export default function App() {
     } catch (reason) { setProgressError(reason instanceof Error ? reason.message : 'Не удалось обновить задачу.') }
   }
 
+  function resetPersonalTaskForm() {
+    setPersonalTaskTitle(''); setPersonalTaskDescription(''); setPersonalTaskDueDate(''); setPersonalTaskPriority('normal'); setEditingPersonalTaskId(null)
+  }
+
+  function editPersonalTask(task: PersonalTask) {
+    setPersonalTaskTitle(task.title); setPersonalTaskDescription(task.description); setPersonalTaskDueDate(task.due_date ?? ''); setPersonalTaskPriority(task.priority); setEditingPersonalTaskId(task.id)
+  }
+
+  async function savePersonalTask(event: FormEvent) {
+    event.preventDefault(); setBusy(true); setProgressError('')
+    const payload = { title: personalTaskTitle.trim(), description: personalTaskDescription.trim(), due_date: personalTaskDueDate || null, priority: personalTaskPriority }
+    try {
+      await api<PersonalTask>(editingPersonalTaskId ? `/client/personal-tasks/${editingPersonalTaskId}` : '/client/personal-tasks', token, { method: editingPersonalTaskId ? 'PATCH' : 'POST', body: JSON.stringify(payload) })
+      resetPersonalTaskForm(); await loadProgress()
+    } catch (reason) { setProgressError(reason instanceof Error ? reason.message : 'Не удалось сохранить задачу.') }
+    finally { setBusy(false) }
+  }
+
+  async function togglePersonalTask(task: PersonalTask) {
+    try {
+      await api<PersonalTask>(`/client/personal-tasks/${task.id}`, token, { method: 'PATCH', body: JSON.stringify({ is_completed: !task.is_completed }) })
+      await loadProgress()
+    } catch (reason) { setProgressError(reason instanceof Error ? reason.message : 'Не удалось обновить задачу.') }
+  }
+
+  async function deletePersonalTask(task: PersonalTask) {
+    if (!window.confirm(`Удалить задачу «${task.title}»?`)) return
+    try {
+      await api<void>(`/client/personal-tasks/${task.id}`, token, { method: 'DELETE' })
+      if (editingPersonalTaskId === task.id) resetPersonalTaskForm()
+      await loadProgress()
+    } catch (reason) { setProgressError(reason instanceof Error ? reason.message : 'Не удалось удалить задачу.') }
+  }
+
   async function createProgram(recalculate = false) {
     setProgramLoading(true); setProgramError(''); setError('')
     try {
@@ -721,6 +763,20 @@ export default function App() {
             <form className="metric-form" onSubmit={saveBodyMetric}><label htmlFor="metric-date">Дата замера</label><input id="metric-date" type="date" max={new Date().toISOString().slice(0, 10)} value={metricDate} onChange={event => setMetricDate(event.target.value)} required/><label htmlFor="metric-weight">Вес, кг</label><input id="metric-weight" type="number" min="20.1" max="400" step="0.1" placeholder="Например, 68.5" value={metricWeight} onChange={event => setMetricWeight(event.target.value)} required/><button className="primary-button" disabled={busy}>{busy ? 'Сохраняем…' : 'Добавить замер'} <span>↗</span></button></form>
           </section><section className="progress-panel"><div className="section-heading compact"><div><span className="eyebrow">НЕДЕЛЬНЫЙ ПЛАН</span><h3>Задачи.</h3></div><span className="section-count">{weeklyTasks.filter(task => task.is_completed || task.completed).length} / {weeklyTasks.length}</span></div>
             {weeklyTasks.length === 0 ? <div className="weight-empty">На эту неделю задач пока нет.</div> : <div className="task-list">{weeklyTasks.map(task => <article className={`task-item ${(task.is_completed || task.completed) ? 'task-done' : ''}`} key={task.id}><span className="task-check">{(task.is_completed || task.completed) ? '✓' : '·'}</span><div><strong>{task.title}</strong><p>{task.description}</p></div>{!(task.is_completed || task.completed) && <button className="task-complete" onClick={() => completeTask(task.id)} aria-label={`Отметить выполненной: ${task.title}`}>Готово</button>}</article>)}</div>}
+            <div className="personal-task-block">
+              <div className="personal-task-heading"><div><span className="eyebrow">ЛИЧНЫЙ ТРЕКЕР</span><h4>Мои задачи</h4></div><span className="section-count">{personalTasks.filter(task => task.is_completed).length} / {personalTasks.length}</span></div>
+              <form className="personal-task-form" onSubmit={savePersonalTask}>
+                <label>Название<input value={personalTaskTitle} onChange={event => setPersonalTaskTitle(event.target.value)} minLength={2} maxLength={160} placeholder="Например, записаться к тренеру" required /></label>
+                <label>Описание<textarea value={personalTaskDescription} onChange={event => setPersonalTaskDescription(event.target.value)} maxLength={2000} rows={2} placeholder="Дополнительные заметки (необязательно)" /></label>
+                <div className="personal-task-form-row"><label>Срок<input type="date" value={personalTaskDueDate} onChange={event => setPersonalTaskDueDate(event.target.value)} /></label><label>Приоритет<select value={personalTaskPriority} onChange={event => setPersonalTaskPriority(event.target.value as 'low' | 'normal' | 'high')}><option value="low">Низкий</option><option value="normal">Обычный</option><option value="high">Высокий</option></select></label></div>
+                <div className="personal-task-form-actions"><button className="primary-button" disabled={busy}>{busy ? 'Сохраняем…' : editingPersonalTaskId ? 'Сохранить задачу' : 'Добавить задачу'} <span>＋</span></button>{editingPersonalTaskId && <button type="button" className="secondary-button" onClick={resetPersonalTaskForm}>Отмена</button>}</div>
+              </form>
+              {personalTasks.length === 0 ? <div className="weight-empty">Добавь сюда личные дела и цели, которые хочешь отслеживать.</div> : <div className="personal-task-list">{personalTasks.map(task => <article className={'personal-task-item ' + (task.is_completed ? 'personal-task-done' : '')} key={task.id}>
+                <button type="button" className="personal-task-check" aria-label={task.is_completed ? 'Снять отметку' : 'Отметить выполненной'} onClick={() => void togglePersonalTask(task)}>{task.is_completed ? '✓' : ''}</button>
+                <div className="personal-task-content"><strong>{task.title}</strong>{task.description && <p>{task.description}</p>}<div className="personal-task-meta">{task.due_date && <span>Срок: {new Date(`${task.due_date}T00:00:00`).toLocaleDateString('ru-RU')}</span>}<span className={'priority-' + task.priority}>{task.priority === 'high' ? 'Высокий приоритет' : task.priority === 'low' ? 'Низкий приоритет' : 'Обычный приоритет'}</span></div></div>
+                <div className="personal-task-actions"><button type="button" onClick={() => editPersonalTask(task)}>Изменить</button><button type="button" onClick={() => void deletePersonalTask(task)}>Удалить</button></div>
+              </article>)}</div>}
+            </div>
           </section></div>
         </>}
       </section>}
