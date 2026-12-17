@@ -17,6 +17,9 @@ type AdminClient = { id: number; full_name: string; email: string; goal: string;
 type AdminClientPage = { items: AdminClient[]; total: number; limit: number; offset: number }
 type DashboardSummary = { active_clients: number; active_memberships: number; monthly_revenue: number; average_visits: number; new_clients: number; renewals: number }
 type AdminVisit = { id: number; client_id: number; visited_at: string; duration_minutes: number; created_by: number | null }
+type ChurnRisk = { client_id: number; full_name: string; email: string; churn_probability: number }
+type ClientSegment = { client_id: number; cluster_id: number; segment: string; visits_per_week: number; average_visit_duration_minutes: number; days_since_last_visit: number; client_tenure_days: number; renewal_count: number }
+type ModelMetrics = { churn: { selected_model: string; train_rows: number; test_rows: number; models: Record<string, { accuracy: number; precision: number; recall: number; f1: number; roc_auc: number; confusion_matrix: number[][] }> } | null; segmentation: { clients: number; selected_k: number; selected_silhouette_score: number; candidate_metrics: { k: number; silhouette_score: number | null; inertia: number }[]; cluster_profiles: { cluster_id: number; segment: string; clients: number }[] } | null }
 
 async function api<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
@@ -56,7 +59,7 @@ export default function App() {
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [busy, setBusy] = useState(false)
-  const [activeSection, setActiveSection] = useState<'overview' | 'workouts' | 'progress' | 'clients' | 'dashboard' | 'visits'>('overview')
+  const [activeSection, setActiveSection] = useState<'overview' | 'workouts' | 'progress' | 'clients' | 'dashboard' | 'visits' | 'ml'>('overview')
   const [program, setProgram] = useState<WorkoutProgram | null>(null)
   const [programLoading, setProgramLoading] = useState(false)
   const [programError, setProgramError] = useState('')
@@ -85,6 +88,14 @@ export default function App() {
     const localTime = new Date(Date.now() - new Date().getTimezoneOffset() * 60000)
     return localTime.toISOString().slice(0, 16)
   })
+  const [mlTab, setMlTab] = useState<'churn' | 'segments' | 'metrics'>('churn')
+  const [churnRows, setChurnRows] = useState<ChurnRisk[]>([])
+  const [segmentRows, setSegmentRows] = useState<ClientSegment[]>([])
+  const [modelMetrics, setModelMetrics] = useState<ModelMetrics | null>(null)
+  const [mlLoading, setMlLoading] = useState(false)
+  const [churnError, setChurnError] = useState('')
+  const [segmentError, setSegmentError] = useState('')
+  const [metricsError, setMetricsError] = useState('')
 
   async function loadMembershipTypes(accessToken = token) {
     const types = await api<MembershipType[]>('/membership-types', accessToken)
@@ -287,6 +298,42 @@ export default function App() {
     await loadAdminVisits()
   }
 
+  async function loadMlAnalytics() {
+    setMlLoading(true); setChurnError(''); setSegmentError(''); setMetricsError('')
+    const results = await Promise.allSettled([
+      api<ChurnRisk[]>('/admin/analytics/churn-risk?limit=20', token),
+      api<ClientSegment[]>('/admin/analytics/segments?limit=100', token),
+      api<ModelMetrics>('/admin/analytics/model-metrics', token),
+    ])
+    if (results[0].status === 'fulfilled') setChurnRows(results[0].value)
+    else setChurnError(results[0].reason instanceof Error ? results[0].reason.message : 'Не удалось загрузить риск оттока.')
+    if (results[1].status === 'fulfilled') setSegmentRows(results[1].value)
+    else setSegmentError(results[1].reason instanceof Error ? results[1].reason.message : 'Не удалось загрузить сегменты клиентов.')
+    if (results[2].status === 'fulfilled') setModelMetrics(results[2].value)
+    else setMetricsError(results[2].reason instanceof Error ? results[2].reason.message : 'Не удалось загрузить метрики моделей.')
+    setMlLoading(false)
+  }
+
+  async function openMlAnalytics() {
+    setActiveSection('ml')
+    await loadMlAnalytics()
+  }
+
+  async function exportChurnRisk() {
+    setChurnError('')
+    try {
+      const response = await fetch('/admin/analytics/churn-risk/export.csv', { headers: { Authorization: `Bearer ${token}` } })
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}))
+        throw new Error(typeof body.detail === 'string' ? body.detail : 'Не удалось выгрузить список.')
+      }
+      const url = URL.createObjectURL(await response.blob())
+      const link = document.createElement('a')
+      link.href = url; link.download = 'churn-risk.csv'; link.click()
+      URL.revokeObjectURL(url)
+    } catch (reason) { setChurnError(reason instanceof Error ? reason.message : 'Не удалось выгрузить список риска.') }
+  }
+
   async function recordAdminVisit(event: FormEvent) {
     event.preventDefault(); setVisitsError('')
     if (!visitClientId) { setVisitsError('Сначала добавьте клиента в систему.'); return }
@@ -344,7 +391,7 @@ export default function App() {
   if (!token) return <main className="login-shell"><section className="login-card"><div className="brand"><span className="brand-mark">G</span><span>GYM<span className="brand-ai">AI</span></span></div><p className="eyebrow">ЛИЧНЫЙ КАБИНЕТ</p><h1>Сильнее<br />с каждым днём.</h1><p className="login-copy">Тренировки, цели и прогресс — в одном месте.</p><form onSubmit={signIn}><label htmlFor="email">Электронная почта</label><input id="email" type="email" autoComplete="email" placeholder="you@example.com" value={email} onChange={e => setEmail(e.target.value)} required /><label htmlFor="password">Пароль</label><input id="password" type="password" autoComplete="current-password" placeholder="Введите пароль" value={password} onChange={e => setPassword(e.target.value)} required />{error && <p className="error">{error}</p>}<button className="primary-button" disabled={busy}>{busy ? 'Входим…' : 'Войти в кабинет'} <span>↗</span></button></form><p className="login-foot">Войдите с аккаунтом клиента или администратора.</p></section><aside className="login-art"><div className="art-orbit orbit-one"/><div className="art-orbit orbit-two"/><div className="art-caption"><span className="live-dot"/> ТВОЙ ПУТЬ НАЧИНАЕТСЯ ЗДЕСЬ</div><div className="art-stat"><span>01</span><div><strong>Цель задаёт направление</strong><small>Планируй. Тренируйся. Расти.</small></div><span className="art-arrow">↗</span></div><div className="art-figure">G<span>.</span></div></aside></main>
 
   const isAdmin = user?.role === 'admin'
-  return <div className="app-shell"><aside className="sidebar"><div className="brand"><span className="brand-mark">G</span><span>GYM<span className="brand-ai">AI</span></span></div><p className="nav-label">МЕНЮ</p><button className={`nav-item ${activeSection === 'overview' ? 'active' : ''}`} onClick={() => setActiveSection('overview')}><span>▦</span>{isAdmin ? 'Абонементы' : 'Обзор'}</button>{isAdmin && <><button className={`nav-item ${activeSection === 'dashboard' ? 'active' : ''}`} onClick={openAdminDashboard}><span>▤</span> Аналитика</button><button className={`nav-item ${activeSection === 'clients' ? 'active' : ''}`} onClick={openAdminClients}><span>♙</span> Клиенты</button><button className={`nav-item ${activeSection === 'visits' ? 'active' : ''}`} onClick={openAdminVisits}><span>◷</span> Посещения</button></>}{!isAdmin && <><button className={`nav-item ${activeSection === 'workouts' ? 'active' : ''}`} onClick={openWorkouts}><span>◷</span> Тренировки</button><button className={`nav-item ${activeSection === 'progress' ? 'active' : ''}`} onClick={openProgress}><span>⌁</span> Прогресс</button></>}<div className="sidebar-bottom"><div className="help-card"><span className="help-icon">✳</span><strong>{isAdmin ? 'Управляйте предложением' : 'Твой темп —'}<br />{isAdmin ? 'зала' : 'твой результат'}</strong><p>{isAdmin ? 'Создавайте и обновляйте абонементы.' : 'Регулярность важнее идеала.'}</p></div><button className="profile-mini" onClick={signOut}><span className="avatar">{isAdmin ? 'A' : client?.full_name?.[0] ?? 'G'}</span><span><strong>{isAdmin ? 'Администратор' : client?.full_name ?? 'Участник GymAI'}</strong><small>Выйти из аккаунта</small></span><span className="logout">↗</span></button></div></aside><main className="dashboard"><header className="topbar"><div><span className="breadcrumb">GYMAI <span>/</span> {isAdmin ? 'АДМИНИСТРИРОВАНИЕ' : 'ЛИЧНЫЙ КАБИНЕТ'}</span><h1>{isAdmin ? 'Управление абонементами' : `Добро пожаловать${client ? `, ${client.full_name.split(' ')[0]}` : ''}`} <span className="wave">✳</span></h1></div><div className="top-actions"><span className="today"><span className="live-dot"/> {isAdmin ? 'ПАНЕЛЬ АДМИНИСТРАТОРА' : 'ВАШ ПРОФИЛЬ'}</span><span className="avatar avatar-top">{isAdmin ? 'A' : client?.full_name?.[0] ?? 'G'}</span></div></header>
+  return <div className="app-shell"><aside className="sidebar"><div className="brand"><span className="brand-mark">G</span><span>GYM<span className="brand-ai">AI</span></span></div><p className="nav-label">МЕНЮ</p><button className={`nav-item ${activeSection === 'overview' ? 'active' : ''}`} onClick={() => setActiveSection('overview')}><span>▦</span>{isAdmin ? 'Абонементы' : 'Обзор'}</button>{isAdmin && <><button className={`nav-item ${activeSection === 'dashboard' ? 'active' : ''}`} onClick={openAdminDashboard}><span>▤</span> Аналитика</button><button className={`nav-item ${activeSection === 'clients' ? 'active' : ''}`} onClick={openAdminClients}><span>♙</span> Клиенты</button><button className={`nav-item ${activeSection === 'visits' ? 'active' : ''}`} onClick={openAdminVisits}><span>◷</span> Посещения</button><button className={`nav-item ${activeSection === 'ml' ? 'active' : ''}`} onClick={openMlAnalytics}><span>⌁</span> ML-аналитика</button></>}{!isAdmin && <><button className={`nav-item ${activeSection === 'workouts' ? 'active' : ''}`} onClick={openWorkouts}><span>◷</span> Тренировки</button><button className={`nav-item ${activeSection === 'progress' ? 'active' : ''}`} onClick={openProgress}><span>⌁</span> Прогресс</button></>}<div className="sidebar-bottom"><div className="help-card"><span className="help-icon">✳</span><strong>{isAdmin ? 'Управляйте предложением' : 'Твой темп —'}<br />{isAdmin ? 'зала' : 'твой результат'}</strong><p>{isAdmin ? 'Создавайте и обновляйте абонементы.' : 'Регулярность важнее идеала.'}</p></div><button className="profile-mini" onClick={signOut}><span className="avatar">{isAdmin ? 'A' : client?.full_name?.[0] ?? 'G'}</span><span><strong>{isAdmin ? 'Администратор' : client?.full_name ?? 'Участник GymAI'}</strong><small>Выйти из аккаунта</small></span><span className="logout">↗</span></button></div></aside><main className="dashboard"><header className="topbar"><div><span className="breadcrumb">GYMAI <span>/</span> {isAdmin ? 'АДМИНИСТРИРОВАНИЕ' : 'ЛИЧНЫЙ КАБИНЕТ'}</span><h1>{isAdmin ? 'Управление абонементами' : `Добро пожаловать${client ? `, ${client.full_name.split(' ')[0]}` : ''}`} <span className="wave">✳</span></h1></div><div className="top-actions"><span className="today"><span className="live-dot"/> {isAdmin ? 'ПАНЕЛЬ АДМИНИСТРАТОРА' : 'ВАШ ПРОФИЛЬ'}</span><span className="avatar avatar-top">{isAdmin ? 'A' : client?.full_name?.[0] ?? 'G'}</span></div></header>
     {error && <div className="notice" role="alert">{error}</div>}{success && <div className="success-notice" role="status">{success}</div>}
     {isAdmin ? <>
       {activeSection === 'overview' && <>
@@ -368,6 +415,13 @@ export default function App() {
             {visitsLoading ? <div className="empty-state">Загружаем журнал…</div> : adminVisits.length === 0 ? <div className="crm-empty">Посещений пока нет.</div> : <div className="visit-list">{adminVisits.map(visit => { const client = visitClients.find(item => item.id === visit.client_id); return <article className="visit-row" key={visit.id}><span className="visit-icon">◷</span><div className="visit-client"><strong>{client?.full_name ?? `Клиент #${visit.client_id}`}</strong><small>{client?.email ?? ''}</small></div><div className="visit-time"><strong>{new Date(visit.visited_at).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short', year: 'numeric' })}</strong><small>{new Date(visit.visited_at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}</small></div><span className="visit-duration">{visit.duration_minutes} мин.</span></article>})}</div>}
             {adminVisits.length === 100 && <small className="visit-limit-note">Показаны последние 100 записей.</small>}
           </section></div>
+      </section>}
+      {activeSection === 'ml' && <section className="ml-page">
+        <div className="section-heading"><div><span className="eyebrow">МАШИННОЕ ОБУЧЕНИЕ</span><h2>Аналитика клиентов.</h2></div><button className="secondary-button" onClick={openMlAnalytics} disabled={mlLoading}>{mlLoading ? 'Обновляем…' : 'Обновить'}</button></div>
+        <div className="ml-tabs" role="tablist" aria-label="Разделы ML-аналитики"><button className={mlTab === 'churn' ? 'active' : ''} onClick={() => setMlTab('churn')}>Риск оттока</button><button className={mlTab === 'segments' ? 'active' : ''} onClick={() => setMlTab('segments')}>Сегменты</button><button className={mlTab === 'metrics' ? 'active' : ''} onClick={() => setMlTab('metrics')}>Метрики моделей</button></div>
+        {mlTab === 'churn' && <section className="ml-panel"><div className="section-heading compact"><div><span className="eyebrow">АКТИВНЫЕ АБОНЕМЕНТЫ</span><h3>Клиенты с высоким риском.</h3></div><button className="secondary-button" onClick={exportChurnRisk} disabled={mlLoading || churnRows.length === 0}>Экспорт CSV</button></div>{churnError ? <div className="ml-artifact-error"><strong>Модель оттока недоступна</strong><p>{churnError}</p><small>Подготовьте данные и обучите модель командами из README: prepare_churn_dataset.py, затем train_churn_model.py.</small></div> : mlLoading ? <div className="empty-state">Загружаем оценки риска…</div> : churnRows.length === 0 ? <div className="crm-empty">Нет клиентов с активным абонементом для оценки.</div> : <div className="crm-table-wrap"><table className="crm-table"><thead><tr><th>Клиент</th><th>Вероятность оттока</th><th>Уровень риска</th></tr></thead><tbody>{churnRows.map(row => <tr key={row.client_id}><td><strong>{row.full_name}</strong><small>{row.email}</small></td><td><div className="risk-meter"><i style={{ width: `${Math.round(row.churn_probability * 100)}%` }}/><strong>{Math.round(row.churn_probability * 100)}%</strong></div></td><td><span className={`risk-label ${row.churn_probability >= .7 ? 'risk-high' : row.churn_probability >= .4 ? 'risk-medium' : 'risk-low'}`}>{row.churn_probability >= .7 ? 'Высокий' : row.churn_probability >= .4 ? 'Средний' : 'Низкий'}</span></td></tr>)}</tbody></table></div>}</section>}
+        {mlTab === 'segments' && <section className="ml-panel"><div className="section-heading compact"><div><span className="eyebrow">ПОВЕДЕНИЕ КЛИЕНТОВ</span><h3>Сегменты аудитории.</h3></div><span className="section-count">{segmentRows.length} ПОКАЗАНО</span></div>{segmentError ? <div className="ml-artifact-error"><strong>Сегментация недоступна</strong><p>{segmentError}</p><small>Создайте демонстрационные данные и запустите backend/scripts/segment_clients.py.</small></div> : mlLoading ? <div className="empty-state">Загружаем сегменты…</div> : segmentRows.length === 0 ? <div className="crm-empty">Сегментов пока нет.</div> : <div className="crm-table-wrap"><table className="crm-table"><thead><tr><th>Клиент</th><th>Сегмент</th><th>Визитов в неделю</th><th>Дней с последнего визита</th><th>Продлений</th></tr></thead><tbody>{segmentRows.map(row => <tr key={row.client_id}><td><strong>Клиент #{row.client_id}</strong></td><td><span className="segment-chip">{row.segment}</span></td><td>{row.visits_per_week}</td><td>{row.days_since_last_visit}</td><td>{row.renewal_count}</td></tr>)}</tbody></table></div>}</section>}
+        {mlTab === 'metrics' && <section className="ml-panel"><div className="section-heading compact"><div><span className="eyebrow">КАЧЕСТВО МОДЕЛЕЙ</span><h3>Метрики на отложенной выборке.</h3></div></div>{metricsError ? <div className="ml-artifact-error"><strong>Метрики пока не готовы</strong><p>{metricsError}</p><small>Обучите модель оттока и сегментацию клиентов, чтобы сохранить артефакты в ml/artifacts/.</small></div> : mlLoading || !modelMetrics ? <div className="empty-state">Загружаем метрики…</div> : <div className="model-metrics-grid">{modelMetrics.churn && <article className="model-metric-card"><span className="eyebrow">ПРОГНОЗ ОТТОКА</span><h4>{modelMetrics.churn.selected_model}</h4><p>{modelMetrics.churn.train_rows} строк для обучения · {modelMetrics.churn.test_rows} для проверки</p><div className="quality-metrics">{Object.entries(modelMetrics.churn.models[modelMetrics.churn.selected_model] ?? {}).filter(([key]) => key !== 'confusion_matrix').map(([key, value]) => <div key={key}><strong>{(Number(value) * 100).toFixed(1)}%</strong><small>{key.toUpperCase().replace('_', '-')}</small></div>)}</div></article>}{modelMetrics.segmentation && <article className="model-metric-card"><span className="eyebrow">СЕГМЕНТАЦИЯ · K-MEANS</span><h4>{modelMetrics.segmentation.selected_k} сегмента</h4><p>{modelMetrics.segmentation.clients} клиентов · silhouette score {(modelMetrics.segmentation.selected_silhouette_score ?? 0).toFixed(3)}</p><div className="segment-summary">{modelMetrics.segmentation.cluster_profiles.map(cluster => <div key={cluster.cluster_id}><span>{cluster.segment}</span><strong>{cluster.clients}</strong></div>)}</div></article>}{!modelMetrics.churn && !modelMetrics.segmentation && <div className="crm-empty">Метрики моделей ещё не созданы.</div>}</div>}</section>}
       </section>}
       {activeSection === 'clients' && <section className="crm-clients">
         <div className="section-heading"><div><span className="eyebrow">CRM · КАРТОТЕКА</span><h2>Клиенты зала.</h2></div><span className="section-count">{adminClients?.total ?? 0} ВСЕГО</span></div>
