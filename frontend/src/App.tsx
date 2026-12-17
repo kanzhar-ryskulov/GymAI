@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from 'react'
+import { FormEvent, useEffect, useRef, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 
 type User = { id: number; email: string; role: string; registered_at: string }
@@ -23,6 +23,14 @@ type ChurnRisk = { client_id: number; full_name: string; email: string; churn_pr
 type ClientSegment = { client_id: number; cluster_id: number; segment: string; visits_per_week: number; average_visit_duration_minutes: number; days_since_last_visit: number; client_tenure_days: number; renewal_count: number }
 type ModelMetrics = { churn: { selected_model: string; train_rows: number; test_rows: number; models: Record<string, { accuracy: number; precision: number; recall: number; f1: number; roc_auc: number; confusion_matrix: number[][] }> } | null; segmentation: { clients: number; selected_k: number; selected_silhouette_score: number; candidate_metrics: { k: number; silhouette_score: number | null; inertia: number }[]; cluster_profiles: { cluster_id: number; segment: string; clients: number }[] } | null }
 type ForecastData = { generated_at: string; history_start: string; history_end: string; history_days: number; validation_days: number; metrics: Record<'visits' | 'revenue', { mae: number; mape_percent: number | null; mape_nonzero_days: number }>; forecast: { date: string; visits: number; revenue: number }[] }
+type BarcodeDetectorResult = { rawValue: string }
+type BarcodeDetectorLike = { detect(source: HTMLVideoElement): Promise<BarcodeDetectorResult[]> }
+type BarcodeDetectorConstructor = new (options: { formats: string[] }) => BarcodeDetectorLike
+
+function extractCheckinCode(value: string): string | null {
+  try { return new URL(value).searchParams.get('checkin') }
+  catch { return /^\d{4}-\d{2}-\d{2}\.[\w-]+$/.test(value) ? value : null }
+}
 
 async function api<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
@@ -62,7 +70,7 @@ export default function App() {
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [busy, setBusy] = useState(false)
-  const [activeSection, setActiveSection] = useState<'overview' | 'workouts' | 'progress' | 'clients' | 'dashboard' | 'visits' | 'ml' | 'forecast'>('overview')
+  const [activeSection, setActiveSection] = useState<'overview' | 'workouts' | 'progress' | 'checkin' | 'clients' | 'dashboard' | 'visits' | 'ml' | 'forecast'>('overview')
   const [program, setProgram] = useState<WorkoutProgram | null>(null)
   const [programLoading, setProgramLoading] = useState(false)
   const [programError, setProgramError] = useState('')
@@ -86,6 +94,11 @@ export default function App() {
   const [visitsError, setVisitsError] = useState('')
   const [dailyCheckinCode, setDailyCheckinCode] = useState<DailyCheckinCode | null>(null)
   const [checkinCodeError, setCheckinCodeError] = useState('')
+  const [scannerActive, setScannerActive] = useState(false)
+  const [scannerError, setScannerError] = useState('')
+  const [scannerStatus, setScannerStatus] = useState('')
+  const scannerVideo = useRef<HTMLVideoElement>(null)
+  const scannerStream = useRef<MediaStream | null>(null)
   const [visitClientId, setVisitClientId] = useState('')
   const [visitFilterClientId, setVisitFilterClientId] = useState('')
   const [visitDuration, setVisitDuration] = useState('60')
@@ -111,6 +124,91 @@ export default function App() {
     const types = await api<MembershipType[]>('/membership-types', accessToken)
     setMembershipTypes(types)
   }
+
+  async function submitScannedCheckin(code: string) {
+    setScannerError(''); setScannerStatus(''); setError(''); setSuccess('')
+    try {
+      await api<AdminVisit>('/client/visits/check-in', token, { method: 'POST', body: JSON.stringify({ code }) })
+      setScannerStatus('Посещение отмечено. Хорошей тренировки!')
+      setSuccess('Посещение отмечено. Хорошей тренировки!')
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : ''
+      const localized = message.includes('already been recorded')
+        ? 'Сегодня посещение уже отмечено.'
+        : message.includes('active membership')
+          ? 'Для отметки нужен действующий абонемент.'
+          : message.includes('expired or is invalid')
+            ? 'QR-код устарел. Попросите администратора обновить его.'
+            : message || 'Не удалось отметить посещение.'
+      setScannerError(localized); setScannerStatus(localized); setError(localized)
+    }
+  }
+
+  async function startCheckinScanner() {
+    setScannerError(''); setScannerStatus('')
+    const detector = (window as Window & { BarcodeDetector?: BarcodeDetectorConstructor }).BarcodeDetector
+    if (!detector) {
+      setScannerError('Встроенное сканирование QR не поддерживается этим браузером. Попробуйте Chrome на Android или отсканируйте код обычной камерой телефона.')
+      return
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setScannerError('Для доступа к камере нужен защищённый адрес HTTPS.')
+      return
+    }
+    try {
+      scannerStream.current = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false })
+      setScannerActive(true)
+    } catch {
+      setScannerError('Не удалось открыть камеру. Разрешите доступ в настройках браузера и попробуйте снова.')
+    }
+  }
+
+  function stopCheckinScanner() {
+    setScannerActive(false)
+    scannerStream.current?.getTracks().forEach(track => track.stop())
+    scannerStream.current = null
+  }
+
+  useEffect(() => {
+    if (!scannerActive || activeSection !== 'checkin') return
+    const video = scannerVideo.current
+    const stream = scannerStream.current
+    const Detector = (window as Window & { BarcodeDetector?: BarcodeDetectorConstructor }).BarcodeDetector
+    if (!video || !stream || !Detector) return
+    let scanning = true
+    let frame = 0
+    const detector = new Detector({ formats: ['qr_code'] })
+    video.srcObject = stream
+    const scanFrame = async () => {
+      if (!scanning) return
+      if (video.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA) {
+        try {
+          const codes = await detector.detect(video)
+          const checkinCode = codes.map(result => extractCheckinCode(result.rawValue)).find(Boolean)
+          if (checkinCode) {
+            scanning = false
+            stopCheckinScanner()
+            void submitScannedCheckin(checkinCode)
+            return
+          }
+        } catch {
+          // Keep the camera running while the user positions the QR code.
+        }
+      }
+      frame = window.requestAnimationFrame(() => { void scanFrame() })
+    }
+    void video.play().then(() => { void scanFrame() }).catch(() => setScannerError('Не удалось запустить видео с камеры.'))
+    return () => {
+      scanning = false
+      window.cancelAnimationFrame(frame)
+      stream.getTracks().forEach(track => track.stop())
+      if (scannerStream.current === stream) {
+        scannerStream.current = null
+        setScannerActive(false)
+      }
+      if (video.srcObject === stream) video.srcObject = null
+    }
+  }, [scannerActive, activeSection])
 
   useEffect(() => {
     if (!token) return
@@ -452,7 +550,7 @@ export default function App() {
   if (!token) return <main className="login-shell"><section className="login-card"><div className="brand"><span className="brand-mark">G</span><span>GYM<span className="brand-ai">AI</span></span></div><p className="eyebrow">ЛИЧНЫЙ КАБИНЕТ</p><h1>Сильнее<br />с каждым днём.</h1><p className="login-copy">Тренировки, цели и прогресс — в одном месте.</p><form onSubmit={signIn}><label htmlFor="email">Электронная почта</label><input id="email" type="email" autoComplete="email" placeholder="you@example.com" value={email} onChange={e => setEmail(e.target.value)} required /><label htmlFor="password">Пароль</label><input id="password" type="password" autoComplete="current-password" placeholder="Введите пароль" value={password} onChange={e => setPassword(e.target.value)} required />{error && <p className="error">{error}</p>}<button className="primary-button" disabled={busy}>{busy ? 'Входим…' : 'Войти в кабинет'} <span>↗</span></button></form><p className="login-foot">Войдите с аккаунтом клиента или администратора.</p></section><aside className="login-art"><div className="art-orbit orbit-one"/><div className="art-orbit orbit-two"/><div className="art-caption"><span className="live-dot"/> ТВОЙ ПУТЬ НАЧИНАЕТСЯ ЗДЕСЬ</div><div className="art-stat"><span>01</span><div><strong>Цель задаёт направление</strong><small>Планируй. Тренируйся. Расти.</small></div><span className="art-arrow">↗</span></div><div className="art-figure">G<span>.</span></div></aside></main>
 
   const isAdmin = user?.role === 'admin'
-  return <div className="app-shell"><aside className="sidebar"><div className="brand"><span className="brand-mark">G</span><span>GYM<span className="brand-ai">AI</span></span></div><p className="nav-label">МЕНЮ</p><button className={`nav-item ${activeSection === 'overview' ? 'active' : ''}`} onClick={() => setActiveSection('overview')}><span>▦</span>{isAdmin ? 'Абонементы' : 'Обзор'}</button>{isAdmin && <><button className={`nav-item ${activeSection === 'dashboard' ? 'active' : ''}`} onClick={openAdminDashboard}><span>▤</span> Аналитика</button><button className={`nav-item ${activeSection === 'clients' ? 'active' : ''}`} onClick={openAdminClients}><span>♙</span> Клиенты</button><button className={`nav-item ${activeSection === 'visits' ? 'active' : ''}`} onClick={openAdminVisits}><span>◷</span> Посещения</button><button className={`nav-item ${activeSection === 'ml' ? 'active' : ''}`} onClick={openMlAnalytics}><span>⌁</span> ML-аналитика</button><button className={`nav-item ${activeSection === 'forecast' ? 'active' : ''}`} onClick={openForecast}><span>↗</span> Прогноз</button></>}{!isAdmin && <><button className={`nav-item ${activeSection === 'workouts' ? 'active' : ''}`} onClick={openWorkouts}><span>◷</span> Тренировки</button><button className={`nav-item ${activeSection === 'progress' ? 'active' : ''}`} onClick={openProgress}><span>⌁</span> Прогресс</button></>}<div className="sidebar-bottom"><div className="help-card"><span className="help-icon">✳</span><strong>{isAdmin ? 'Управляйте предложением' : 'Твой темп —'}<br />{isAdmin ? 'зала' : 'твой результат'}</strong><p>{isAdmin ? 'Создавайте и обновляйте абонементы.' : 'Регулярность важнее идеала.'}</p></div><button className="profile-mini" onClick={signOut}><span className="avatar">{isAdmin ? 'A' : client?.full_name?.[0] ?? 'G'}</span><span><strong>{isAdmin ? 'Администратор' : client?.full_name ?? 'Участник GymAI'}</strong><small>Выйти из аккаунта</small></span><span className="logout">↗</span></button></div></aside><main className="dashboard"><header className="topbar"><div><span className="breadcrumb">GYMAI <span>/</span> {isAdmin ? 'АДМИНИСТРИРОВАНИЕ' : 'ЛИЧНЫЙ КАБИНЕТ'}</span><h1>{isAdmin ? 'Управление абонементами' : `Добро пожаловать${client ? `, ${client.full_name.split(' ')[0]}` : ''}`} <span className="wave">✳</span></h1></div><div className="top-actions"><span className="today"><span className="live-dot"/> {isAdmin ? 'ПАНЕЛЬ АДМИНИСТРАТОРА' : 'ВАШ ПРОФИЛЬ'}</span><span className="avatar avatar-top">{isAdmin ? 'A' : client?.full_name?.[0] ?? 'G'}</span></div></header>
+  return <div className="app-shell"><aside className="sidebar"><div className="brand"><span className="brand-mark">G</span><span>GYM<span className="brand-ai">AI</span></span></div><p className="nav-label">МЕНЮ</p><button className={`nav-item ${activeSection === 'overview' ? 'active' : ''}`} onClick={() => setActiveSection('overview')}><span>▦</span>{isAdmin ? 'Абонементы' : 'Обзор'}</button>{isAdmin && <><button className={`nav-item ${activeSection === 'dashboard' ? 'active' : ''}`} onClick={openAdminDashboard}><span>▤</span> Аналитика</button><button className={`nav-item ${activeSection === 'clients' ? 'active' : ''}`} onClick={openAdminClients}><span>♙</span> Клиенты</button><button className={`nav-item ${activeSection === 'visits' ? 'active' : ''}`} onClick={openAdminVisits}><span>◷</span> Посещения</button><button className={`nav-item ${activeSection === 'ml' ? 'active' : ''}`} onClick={openMlAnalytics}><span>⌁</span> ML-аналитика</button><button className={`nav-item ${activeSection === 'forecast' ? 'active' : ''}`} onClick={openForecast}><span>↗</span> Прогноз</button></>}{!isAdmin && <><button className={activeSection === 'checkin' ? 'nav-item active' : 'nav-item'} onClick={() => setActiveSection('checkin')}><span>▣</span>Отметить визит</button><button className={`nav-item ${activeSection === 'workouts' ? 'active' : ''}`} onClick={openWorkouts}><span>◷</span> Тренировки</button><button className={`nav-item ${activeSection === 'progress' ? 'active' : ''}`} onClick={openProgress}><span>⌁</span> Прогресс</button></>}<div className="sidebar-bottom"><div className="help-card"><span className="help-icon">✳</span><strong>{isAdmin ? 'Управляйте предложением' : 'Твой темп —'}<br />{isAdmin ? 'зала' : 'твой результат'}</strong><p>{isAdmin ? 'Создавайте и обновляйте абонементы.' : 'Регулярность важнее идеала.'}</p></div><button className="profile-mini" onClick={signOut}><span className="avatar">{isAdmin ? 'A' : client?.full_name?.[0] ?? 'G'}</span><span><strong>{isAdmin ? 'Администратор' : client?.full_name ?? 'Участник GymAI'}</strong><small>Выйти из аккаунта</small></span><span className="logout">↗</span></button></div></aside><main className="dashboard"><header className="topbar"><div><span className="breadcrumb">GYMAI <span>/</span> {isAdmin ? 'АДМИНИСТРИРОВАНИЕ' : 'ЛИЧНЫЙ КАБИНЕТ'}</span><h1>{isAdmin ? 'Управление абонементами' : `Добро пожаловать${client ? `, ${client.full_name.split(' ')[0]}` : ''}`} <span className="wave">✳</span></h1></div><div className="top-actions"><span className="today"><span className="live-dot"/> {isAdmin ? 'ПАНЕЛЬ АДМИНИСТРАТОРА' : 'ВАШ ПРОФИЛЬ'}</span><span className="avatar avatar-top">{isAdmin ? 'A' : client?.full_name?.[0] ?? 'G'}</span></div></header>
     {error && <div className="notice" role="alert">{error}</div>}{success && <div className="success-notice" role="status">{success}</div>}
     {isAdmin ? <>
       {activeSection === 'overview' && <>
@@ -515,6 +613,10 @@ export default function App() {
       {editingProfile && <section className="profile-editor"><div className="section-heading compact"><div><span className="eyebrow">ВАШИ ДАННЫЕ</span><h2>Настроить профиль.</h2></div><button type="button" className="secondary-button" onClick={() => setEditingProfile(false)}>Закрыть</button></div><form className="profile-form" onSubmit={saveProfile}><div><label htmlFor="profile-height">Рост, см</label><input id="profile-height" type="number" min={120} max={230} step={1} value={profileForm.height_cm} onChange={e => setProfileForm({ ...profileForm, height_cm: e.target.value })} required /></div><div><label htmlFor="profile-weight">Вес, кг</label><input id="profile-weight" type="number" min={20.01} max={400} step="0.1" value={profileForm.weight_kg} onChange={e => setProfileForm({ ...profileForm, weight_kg: e.target.value })} placeholder="Не указан" /></div><div><label htmlFor="profile-goal">Цель</label><select id="profile-goal" value={profileForm.goal} onChange={e => setProfileForm({ ...profileForm, goal: e.target.value })}><option value="weight_loss">Снижение веса</option><option value="muscle_gain">Набор мышц</option><option value="endurance">Выносливость</option><option value="maintenance">Поддержание формы</option></select></div><div><label htmlFor="profile-level">Уровень</label><select id="profile-level" value={profileForm.level} onChange={e => setProfileForm({ ...profileForm, level: e.target.value })}><option value="beginner">Начинающий</option><option value="intermediate">Средний</option><option value="advanced">Продвинутый</option></select></div><div><label htmlFor="profile-days">Тренировок в неделю</label><input id="profile-days" type="number" min={1} max={7} step={1} value={profileForm.days_per_week} onChange={e => setProfileForm({ ...profileForm, days_per_week: e.target.value })} required /></div><div className="profile-form-actions"><button className="primary-button" disabled={busy}>{busy ? 'Сохраняем…' : 'Сохранить профиль'} <span>↗</span></button></div></form></section>}
       <section className="client-memberships" id="membership-types"><div className="section-heading"><div><span className="eyebrow">ДЛЯ ТВОИХ ЦЕЛЕЙ</span><h2>Абонементы зала.</h2></div><span className="section-count">{membershipTypes.length} ДОСТУПНО</span></div>{activeMembership && <div className="active-membership-banner"><span className="membership-card-icon">✓</span><div><strong>У вас уже есть активный абонемент{activeMembershipType ? ` «${activeMembershipType.name}»` : ''}</strong><small>Действует до {activeMembership.end_date}</small></div><span className="status-chip status-active">Активен</span></div>}{membershipTypes.length === 0 ? <div className="empty-state">Сейчас нет доступных типов абонементов.</div> : <div className="client-membership-grid">{membershipTypes.map(item => <article className="client-membership-card" key={item.id}><span className="membership-card-icon">✳</span><span className="eyebrow">GYM MEMBERSHIP · {item.duration_days} ДНЕЙ</span><h3>{item.name}</h3><div className="client-price">{item.price.toLocaleString('ru-RU')} <small>сом</small></div><p>Доступ в зал на {item.duration_days} дней.</p><button className="purchase-button" disabled={Boolean(activeMembership) || purchasingId !== null} onClick={() => purchaseMembership(item)}>{purchasingId === item.id ? 'Оформляем…' : activeMembership ? 'Уже есть абонемент' : 'Оформить абонемент'} <span>↗</span></button></article>)}</div>}</section>
       </>}
+      {activeSection === 'checkin' && <section className="client-checkin-page">
+        <div className="section-heading"><div><span className="eyebrow">ПОСЕЩЕНИЕ ЗАЛА</span><h2>Отметь приход.</h2></div></div>
+        <section className="client-checkin-card"><div><span className="eyebrow">QR-СКАНЕР</span><h3>Наведите камеру на код у входа.</h3><p>После сканирования GymAI проверит ваш абонемент и добавит визит в журнал.</p><small>Для отметки нужен действующий абонемент. Посещение можно отметить один раз в день.</small></div>{scannerActive ? <div className="checkin-camera"><video ref={scannerVideo} autoPlay muted playsInline/><button className="secondary-button" onClick={stopCheckinScanner}>Остановить камеру</button></div> : <button className="primary-button scanner-start" onClick={() => void startCheckinScanner()}>Включить камеру <span>↗</span></button>}{scannerError && <div className="notice" role="alert">{scannerError}</div>}{scannerStatus && <div className={scannerError ? 'notice' : 'success-notice'} role="status">{scannerStatus}</div>}</section>
+      </section>}
       {activeSection === 'workouts' && <section className="workout-page">
         <div className="section-heading"><div><span className="eyebrow">ВАШ ПЛАН</span><h2>Тренировки и питание.</h2></div>{program && <button className="secondary-button" onClick={() => createProgram(true)} disabled={programLoading}>Пересчитать план</button>}</div>
         {programError && <div className="notice" role="alert">{programError}</div>}
