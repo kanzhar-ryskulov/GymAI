@@ -143,7 +143,7 @@ export default function App() {
   async function startCheckinScanner() {
     setScannerError(''); setScannerStatus('')
     if (!navigator.mediaDevices?.getUserMedia) {
-      setScannerError('Для доступа к камере нужен защищённый адрес HTTPS.')
+      setScannerError('Для сканирования прямо здесь нужен HTTPS. Пока откройте стандартную Камеру iPhone и наведите на QR: ссылка откроет GymAI и автоматически отметит визит.')
       return
     }
     setScannerActive(true)
