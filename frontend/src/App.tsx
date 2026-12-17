@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useRef, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
+import type { IScannerControls } from '@zxing/browser'
 
 type User = { id: number; email: string; role: string; registered_at: string }
 type Client = { id: number; full_name: string; goal: string; level: string; days_per_week: number; height_cm: number; weight_kg: number | null }
@@ -23,10 +24,6 @@ type ChurnRisk = { client_id: number; full_name: string; email: string; churn_pr
 type ClientSegment = { client_id: number; cluster_id: number; segment: string; visits_per_week: number; average_visit_duration_minutes: number; days_since_last_visit: number; client_tenure_days: number; renewal_count: number }
 type ModelMetrics = { churn: { selected_model: string; train_rows: number; test_rows: number; models: Record<string, { accuracy: number; precision: number; recall: number; f1: number; roc_auc: number; confusion_matrix: number[][] }> } | null; segmentation: { clients: number; selected_k: number; selected_silhouette_score: number; candidate_metrics: { k: number; silhouette_score: number | null; inertia: number }[]; cluster_profiles: { cluster_id: number; segment: string; clients: number }[] } | null }
 type ForecastData = { generated_at: string; history_start: string; history_end: string; history_days: number; validation_days: number; metrics: Record<'visits' | 'revenue', { mae: number; mape_percent: number | null; mape_nonzero_days: number }>; forecast: { date: string; visits: number; revenue: number }[] }
-type BarcodeDetectorResult = { rawValue: string }
-type BarcodeDetectorLike = { detect(source: HTMLVideoElement): Promise<BarcodeDetectorResult[]> }
-type BarcodeDetectorConstructor = new (options: { formats: string[] }) => BarcodeDetectorLike
-
 function extractCheckinCode(value: string): string | null {
   try { return new URL(value).searchParams.get('checkin') }
   catch { return /^\d{4}-\d{2}-\d{2}\.[\w-]+$/.test(value) ? value : null }
@@ -98,7 +95,6 @@ export default function App() {
   const [scannerError, setScannerError] = useState('')
   const [scannerStatus, setScannerStatus] = useState('')
   const scannerVideo = useRef<HTMLVideoElement>(null)
-  const scannerStream = useRef<MediaStream | null>(null)
   const [visitClientId, setVisitClientId] = useState('')
   const [visitFilterClientId, setVisitFilterClientId] = useState('')
   const [visitDuration, setVisitDuration] = useState('60')
@@ -146,67 +142,53 @@ export default function App() {
 
   async function startCheckinScanner() {
     setScannerError(''); setScannerStatus('')
-    const detector = (window as Window & { BarcodeDetector?: BarcodeDetectorConstructor }).BarcodeDetector
-    if (!detector) {
-      setScannerError('Встроенное сканирование QR не поддерживается этим браузером. Попробуйте Chrome на Android или отсканируйте код обычной камерой телефона.')
-      return
-    }
     if (!navigator.mediaDevices?.getUserMedia) {
       setScannerError('Для доступа к камере нужен защищённый адрес HTTPS.')
       return
     }
-    try {
-      scannerStream.current = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false })
-      setScannerActive(true)
-    } catch {
-      setScannerError('Не удалось открыть камеру. Разрешите доступ в настройках браузера и попробуйте снова.')
-    }
+    setScannerActive(true)
   }
 
   function stopCheckinScanner() {
     setScannerActive(false)
-    scannerStream.current?.getTracks().forEach(track => track.stop())
-    scannerStream.current = null
   }
 
   useEffect(() => {
     if (!scannerActive || activeSection !== 'checkin') return
     const video = scannerVideo.current
-    const stream = scannerStream.current
-    const Detector = (window as Window & { BarcodeDetector?: BarcodeDetectorConstructor }).BarcodeDetector
-    if (!video || !stream || !Detector) return
+    if (!video) return
     let scanning = true
-    let frame = 0
-    const detector = new Detector({ formats: ['qr_code'] })
-    video.srcObject = stream
-    const scanFrame = async () => {
-      if (!scanning) return
-      if (video.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA) {
-        try {
-          const codes = await detector.detect(video)
-          const checkinCode = codes.map(result => extractCheckinCode(result.rawValue)).find(Boolean)
-          if (checkinCode) {
-            scanning = false
-            stopCheckinScanner()
-            void submitScannedCheckin(checkinCode)
+    let controls: IScannerControls | null = null
+    void import('@zxing/browser').then(({ BrowserQRCodeReader }) => {
+      if (!scanning) return null
+      const reader = new BrowserQRCodeReader()
+      return reader.decodeFromConstraints(
+        { video: { facingMode: { ideal: 'environment' } }, audio: false },
+        video,
+        (result, _error, callbackControls) => {
+          if (!scanning || !result) return
+          const checkinCode = extractCheckinCode(result.getText())
+          if (!checkinCode) {
+            setScannerError('Это не QR-код GymAI. Наведите камеру на код, показанный администратором.')
             return
           }
-        } catch {
-          // Keep the camera running while the user positions the QR code.
-        }
-      }
-      frame = window.requestAnimationFrame(() => { void scanFrame() })
-    }
-    void video.play().then(() => { void scanFrame() }).catch(() => setScannerError('Не удалось запустить видео с камеры.'))
+          scanning = false
+          callbackControls.stop()
+          setScannerActive(false)
+          void submitScannedCheckin(checkinCode)
+        },
+      )
+    }).then(scannerControls => {
+      if (!scannerControls) return
+      controls = scannerControls
+      if (!scanning) scannerControls.stop()
+    }).catch(() => {
+      if (scanning) setScannerError('Не удалось открыть камеру. Разрешите доступ в настройках браузера и попробуйте снова.')
+    })
     return () => {
       scanning = false
-      window.cancelAnimationFrame(frame)
-      stream.getTracks().forEach(track => track.stop())
-      if (scannerStream.current === stream) {
-        scannerStream.current = null
-        setScannerActive(false)
-      }
-      if (video.srcObject === stream) video.srcObject = null
+      controls?.stop()
+      setScannerActive(false)
     }
   }, [scannerActive, activeSection])
 
