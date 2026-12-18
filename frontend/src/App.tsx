@@ -447,6 +447,41 @@ export default function App() {
   async function openWorkouts() {
     setActiveSection('workouts'); setProgramError('')
     if (!program && !programLoading) await loadProgram()
+    if (!progress && !progressLoading) await loadProgress()
+  }
+
+  async function adaptProgram(nextLevel: string) {
+    if (!client || !program) return
+    const previousLevel = client.level
+    setProgramLoading(true); setProgramError(''); setError(''); setSuccess('')
+    let profileUpdated = false
+    try {
+      const updatedClient = await api<Client>('/client/profile', token, {
+        method: 'PUT', body: JSON.stringify({ level: nextLevel }),
+      })
+      profileUpdated = true
+      setClient(updatedClient)
+      setProfileForm(current => ({ ...current, level: nextLevel }))
+      const updatedProgram = await api<WorkoutProgram>('/client/program/recalculate', token, { method: 'POST' })
+      setProgram(updatedProgram)
+      setSuccess('План адаптирован по результатам этой недели.')
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : 'Не удалось адаптировать программу.'
+      if (profileUpdated) {
+        try {
+          const restoredClient = await api<Client>('/client/profile', token, {
+            method: 'PUT', body: JSON.stringify({ level: previousLevel }),
+          })
+          setClient(restoredClient)
+          setProfileForm(current => ({ ...current, level: previousLevel }))
+        } catch {
+          setProgramError(`${message} Уровень профиля обновлён, но вернуть прежнее значение не удалось.`)
+          setProgramLoading(false)
+          return
+        }
+      }
+      setProgramError(message)
+    } finally { setProgramLoading(false) }
   }
 
   async function loadProgress() {
@@ -678,6 +713,16 @@ export default function App() {
 
   const activeMembership = myMemberships.find(item => item.status === 'active' && item.end_date >= new Date().toISOString().slice(0, 10))
   const activeMembershipType = activeMembership && membershipTypes.find(item => item.id === activeMembership.membership_type_id)
+  const levelOrder = ['beginner', 'intermediate', 'advanced']
+  const levelIndex = client ? levelOrder.indexOf(client.level) : -1
+  const taskCompletion = progress?.task_completion_percent ?? null
+  const programAdaptation = progress && progress.total_tasks > 0
+    ? taskCompletion !== null && taskCompletion < 70 && levelIndex > 0
+      ? { level: levelOrder[levelIndex - 1], title: 'Снизить сложность', detail: `На этой неделе выполнено ${taskCompletion}% заданий. Упростим план на один уровень.` }
+      : taskCompletion === 100 && levelIndex >= 0 && levelIndex < levelOrder.length - 1
+        ? { level: levelOrder[levelIndex + 1], title: 'Повысить сложность', detail: 'Все задания недели выполнены. Можно перейти к следующему уровню.' }
+        : null
+    : null
 
   if (!token) return <main className="login-shell"><section className="login-card"><div className="brand"><span className="brand-mark">G</span><span>GYM<span className="brand-ai">AI</span></span></div><p className="eyebrow">ЛИЧНЫЙ КАБИНЕТ</p><h1>{authMode === 'login' ? <>Сильнее<br />с каждым днём.</> : <>Начни свой<br />путь в GymAI.</>}</h1><p className="login-copy">{authMode === 'login' ? 'Тренировки, цели и прогресс — в одном месте.' : 'Создайте аккаунт, чтобы получить персональный план и отслеживать прогресс.'}</p><form onSubmit={authMode === 'login' ? signIn : register}><label htmlFor="email">Электронная почта</label><input id="email" type="email" autoComplete="email" placeholder="you@example.com" value={email} onChange={e => setEmail(e.target.value)} required />{authMode === 'register' && <><label htmlFor="register-name">Имя и фамилия</label><input id="register-name" autoComplete="name" minLength={2} maxLength={200} value={registerForm.full_name} onChange={e => setRegisterForm({ ...registerForm, full_name: e.target.value })} required /><div className="register-fields"><div><label htmlFor="register-birth-date">Дата рождения</label><input id="register-birth-date" type="date" max={new Date().toISOString().slice(0, 10)} value={registerForm.birth_date} onChange={e => setRegisterForm({ ...registerForm, birth_date: e.target.value })} required /></div><div><label htmlFor="register-gender">Пол</label><select id="register-gender" value={registerForm.gender} onChange={e => setRegisterForm({ ...registerForm, gender: e.target.value })}><option value="other">Не указывать</option><option value="female">Женский</option><option value="male">Мужской</option></select></div><div><label htmlFor="register-height">Рост, см</label><input id="register-height" type="number" min={120} max={230} value={registerForm.height_cm} onChange={e => setRegisterForm({ ...registerForm, height_cm: e.target.value })} required /></div><div><label htmlFor="register-goal">Цель</label><select id="register-goal" value={registerForm.goal} onChange={e => setRegisterForm({ ...registerForm, goal: e.target.value })}><option value="weight_loss">Снижение веса</option><option value="muscle_gain">Набор мышц</option><option value="endurance">Выносливость</option><option value="maintenance">Поддержание формы</option></select></div><div><label htmlFor="register-level">Уровень</label><select id="register-level" value={registerForm.level} onChange={e => setRegisterForm({ ...registerForm, level: e.target.value })}><option value="beginner">Начинающий</option><option value="intermediate">Средний</option><option value="advanced">Продвинутый</option></select></div><div><label htmlFor="register-days">Тренировок в неделю</label><input id="register-days" type="number" min={1} max={7} value={registerForm.days_per_week} onChange={e => setRegisterForm({ ...registerForm, days_per_week: e.target.value })} required /></div></div></>}<label htmlFor="password">Пароль</label><input id="password" type="password" autoComplete={authMode === 'login' ? 'current-password' : 'new-password'} minLength={authMode === 'register' ? 8 : undefined} maxLength={128} placeholder="Введите пароль" value={password} onChange={e => setPassword(e.target.value)} required />{error && <p className="error" role="alert">{error}</p>}<button className="primary-button" disabled={busy}>{busy ? (authMode === 'login' ? 'Входим…' : 'Создаём аккаунт…') : authMode === 'login' ? 'Войти в кабинет' : 'Создать аккаунт'} <span>↗</span></button></form><p className="login-foot">{authMode === 'login' ? 'Войдите с аккаунтом клиента или администратора.' : 'Уже есть аккаунт?'} <button type="button" className="auth-mode-button" onClick={() => { setAuthMode(authMode === 'login' ? 'register' : 'login'); setError('') }}>{authMode === 'login' ? 'Создать аккаунт клиента' : 'Войти'}</button></p></section><aside className="login-art"><div className="art-orbit orbit-one"/><div className="art-orbit orbit-two"/><div className="art-caption"><span className="live-dot"/> ТВОЙ ПУТЬ НАЧИНАЕТСЯ ЗДЕСЬ</div><div className="art-stat"><span>01</span><div><strong>Цель задаёт направление</strong><small>Планируй. Тренируйся. Расти.</small></div><span className="art-arrow">↗</span></div><div className="art-figure">G<span>.</span></div></aside></main>
 
@@ -769,7 +814,7 @@ export default function App() {
         <div className="section-heading"><div><span className="eyebrow">ВАШ ПЛАН</span><h2>Тренировки и питание.</h2></div>{program && <button className="secondary-button" onClick={() => createProgram(true)} disabled={programLoading}>Пересчитать план</button>}</div>
         {programError && <div className="notice" role="alert">{programError}{programError.includes('актуальный замер веса') && <button type="button" className="secondary-button program-weight-link" onClick={() => void openProgress()}>Перейти к замерам веса ↗</button>}</div>}
         {programLoading ? <div className="empty-state">Загружаем вашу программу…</div> : program ? <>
-          <div className="program-summary"><div><span className="eyebrow">ПЕРСОНАЛЬНАЯ ПРОГРАММА · ВЕРСИЯ {program.version}</span><h3>{program.name}</h3><p>План подобран под вашу цель, уровень и доступные тренировочные дни.</p></div><span className="program-days">{program.workout_days.length}<small>тренировок<br/>в неделю</small></span></div>
+          {programAdaptation && <section className="adaptation-card"><div><span className="eyebrow">АДАПТАЦИЯ ПЛАНА</span><h3>{programAdaptation.title}</h3><p>{programAdaptation.detail}</p></div><button className="primary-button" onClick={() => void adaptProgram(programAdaptation.level)} disabled={programLoading}>{programLoading ? 'Обновляем план…' : 'Применить адаптацию'} <span>↗</span></button></section>}{progress && progress.total_tasks > 0 && !programAdaptation && ((taskCompletion !== null && taskCompletion < 70 && levelIndex === 0) || (taskCompletion === 100 && levelIndex === 2)) && <p className="adaptation-note">{taskCompletion < 70 ? 'На этой неделе выполнено меньше 70% заданий, но программа уже на начальном уровне.' : 'Все задания выполнены. Программа уже на продвинутом уровне.'}</p>}<div className="program-summary"><div><span className="eyebrow">ПЕРСОНАЛЬНАЯ ПРОГРАММА · ВЕРСИЯ {program.version}</span><h3>{program.name}</h3><p>План подобран под вашу цель, уровень и доступные тренировочные дни.</p></div><span className="program-days">{program.workout_days.length}<small>тренировок<br/>в неделю</small></span></div>
           <div className="workout-days">{program.workout_days.slice().sort((a, b) => a.day_of_week - b.day_of_week).map((day, index) => <article className="workout-day" key={day.id}><div className="workout-day-head"><span className="day-number">{String(index + 1).padStart(2, '0')}</span><div><span className="eyebrow">ТРЕНИРОВОЧНЫЙ ДЕНЬ</span><h3>{day.title}</h3></div><span className="day-weekday">ДЕНЬ {day.day_of_week}</span></div><div className="exercise-list">{day.workout_items.map(item => <div className="exercise-row" key={item.id}><span className="exercise-icon">↗</span><div className="exercise-name"><strong>{item.exercise.name}</strong><small>{item.exercise.muscle_group} · {item.exercise.description}</small></div><span className="exercise-dose">{item.sets} × {item.repetitions}<small>отдых {item.rest_seconds} сек.</small></span></div>)}</div></article>)}</div>
           {program.meal_plans[0] && <section className="nutrition-card"><div className="section-heading compact"><div><span className="eyebrow">ПЛАН ПИТАНИЯ</span><h3>Ориентир на день.</h3></div><span className="calories-total">{program.meal_plans[0].calories}<small>ккал</small></span></div><div className="macro-grid"><div><strong>{Math.round(program.meal_plans[0].protein_grams)} г</strong><small>Белки</small></div><div><strong>{Math.round(program.meal_plans[0].fat_grams)} г</strong><small>Жиры</small></div><div><strong>{Math.round(program.meal_plans[0].carbs_grams)} г</strong><small>Углеводы</small></div></div><p className="menu-example">{program.meal_plans[0].menu_example}</p><small className="nutrition-note">Расчёт носит информационный характер и не заменяет консультацию специалиста.</small><button className="profile-edit-link" onClick={async () => { setProgramLoading(true); setProgramError(''); try { const meal = await api<WorkoutProgram['meal_plans'][number]>('/client/program/nutrition/recalculate', token, { method: 'POST' }); setProgram(current => current ? { ...current, meal_plans: [meal] } : current) } catch (reason) { setProgramError(reason instanceof Error ? reason.message : 'Не удалось обновить план питания.') } finally { setProgramLoading(false) } }}>Пересчитать питание <span>↗</span></button></section>}
         </> : <div className="program-empty"><div className="empty-symbol">◷</div><span className="eyebrow">ПЕРСОНАЛЬНЫЙ ПЛАН</span><h3>Начните с программы.</h3><p>Составим расписание тренировок и рассчитаем ориентир по калориям и БЖУ на основе вашего профиля.</p><button className="primary-button" onClick={() => createProgram()} disabled={programLoading}>Создать программу <span>↗</span></button></div>}
