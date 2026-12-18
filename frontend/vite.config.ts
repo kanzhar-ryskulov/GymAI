@@ -1,21 +1,23 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
+const apiTarget = process.env.VITE_API_PROXY_TARGET ?? 'http://127.0.0.1:8000'
+
 export default defineConfig({
   plugins: [react()],
   server: {
     host: true,
     proxy: {
-      '/auth': 'http://127.0.0.1:8000',
-      '/clients': 'http://127.0.0.1:8000',
-      '/client': 'http://127.0.0.1:8000',
-      '/admin': 'http://127.0.0.1:8000',
-      '/membership-types': 'http://127.0.0.1:8000',
-      '/memberships': 'http://127.0.0.1:8000',
-      '/payments': 'http://127.0.0.1:8000',
-      '/visits': 'http://127.0.0.1:8000',
-      '/tasks': 'http://127.0.0.1:8000',
-      '/body-metrics': 'http://127.0.0.1:8000',
+      '/auth': apiTarget,
+      '/clients': apiTarget,
+      '/client': apiTarget,
+      '/admin': apiTarget,
+      '/membership-types': apiTarget,
+      '/memberships': apiTarget,
+      '/payments': apiTarget,
+      '/visits': apiTarget,
+      '/tasks': apiTarget,
+      '/body-metrics': apiTarget,
     },
   },
 })
