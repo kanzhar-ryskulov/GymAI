@@ -112,6 +112,35 @@ class TaskRead(BaseModel):
     completed_at: datetime | None
 
 
+class PersonalTaskCreate(BaseModel):
+    title: str = Field(min_length=2, max_length=160)
+    description: str = Field(default="", max_length=2000)
+    due_date: date | None = None
+    priority: str = Field(default="normal", pattern="^(low|normal|high)$")
+
+
+class PersonalTaskUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=2, max_length=160)
+    description: str | None = Field(default=None, max_length=2000)
+    due_date: date | None = None
+    priority: str | None = Field(default=None, pattern="^(low|normal|high)$")
+    is_completed: bool | None = None
+
+
+class PersonalTaskRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    client_id: int
+    title: str
+    description: str
+    due_date: date | None
+    priority: str
+    is_completed: bool
+    created_at: datetime
+    completed_at: datetime | None
+
+
 class BodyMetricCreate(BaseModel):
     measured_at: date
     weight_kg: float = Field(gt=20, le=400)

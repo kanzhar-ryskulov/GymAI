@@ -1,6 +1,8 @@
 from datetime import date, datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+import base64
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class RegisterRequest(BaseModel):
@@ -33,3 +35,28 @@ class UserRead(BaseModel):
     email: str
     role: str
     registered_at: datetime
+    full_name: str
+    avatar_data: str | None = None
+
+
+class AccountUpdate(BaseModel):
+    full_name: str = Field(min_length=2, max_length=200)
+    avatar_data: str | None = Field(default=None, max_length=600_000)
+    current_password: str | None = Field(default=None, min_length=8, max_length=128)
+    new_password: str | None = Field(default=None, min_length=8, max_length=128)
+
+    @field_validator("avatar_data")
+    @classmethod
+    def validate_avatar(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        try:
+            header, encoded = value.split(",", 1)
+            if header not in {"data:image/jpeg;base64", "data:image/png;base64", "data:image/webp;base64"}:
+                raise ValueError
+            decoded = base64.b64decode(encoded, validate=True)
+            if not decoded or len(decoded) > 400_000:
+                raise ValueError
+        except (ValueError, TypeError):
+            raise ValueError("Avatar must be a JPEG, PNG, or WebP image up to 400 KB")
+        return value

@@ -13,6 +13,8 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(256))
     role: Mapped[str] = mapped_column(String(32), default="client")
+    display_name: Mapped[str] = mapped_column(String(200), default="")
+    avatar_data: Mapped[str | None] = mapped_column(Text, nullable=True)
     registered_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     client: Mapped["Client"] = relationship(back_populates="user", uselist=False)
 
@@ -109,6 +111,20 @@ class Task(Base):
     completed = synonym("is_completed")
     completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     program: Mapped["Program"] = relationship(back_populates="tasks")
+
+
+class PersonalTask(Base):
+    __tablename__ = "personal_tasks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(160))
+    description: Mapped[str] = mapped_column(Text, default="")
+    due_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    priority: Mapped[str] = mapped_column(String(16), default="normal")
+    is_completed: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class MealPlan(Base):

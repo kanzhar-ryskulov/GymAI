@@ -1,8 +1,9 @@
 from datetime import date
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import and_, case, func, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
@@ -11,11 +12,14 @@ from app.models import BodyMetric, Client, Membership, User, Visit
 from app.schemas.client import (
     AdminClientPage,
     AdminClientRead,
+    AdminClientCreate,
+    AdminClientUpdate,
     ClientProfileRead,
     ClientProfileUpdate,
     ClientRead,
     ClientUpdate,
 )
+from app.services.auth import hash_password
 
 router = APIRouter(prefix="/clients", tags=["clients"])
 profile_router = APIRouter(prefix="/client", tags=["client profile"])
@@ -223,6 +227,70 @@ def list_admin_clients(
         limit=limit,
         offset=offset,
     )
+
+
+@admin_router.post("/clients", response_model=AdminClientRead, status_code=status.HTTP_201_CREATED)
+def create_admin_client(payload: AdminClientCreate, db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    email = payload.email.strip().lower()
+    if "@" not in email or "." not in email.rsplit("@", 1)[-1]:
+        raise HTTPException(status_code=422, detail="A valid email address is required")
+    user = User(email=email, password_hash=hash_password(payload.password), role="client", display_name=payload.full_name.strip())
+    client = Client(
+        user=user, full_name=payload.full_name.strip(), birth_date=payload.birth_date,
+        gender=payload.gender, height_cm=payload.height_cm, goal=payload.goal,
+        level=payload.level, days_per_week=payload.days_per_week,
+    )
+    db.add(client)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="An account with this email already exists")
+    db.refresh(client)
+    return _admin_client_cards([client], db)[0]
+
+
+@admin_router.patch("/clients/{client_id}", response_model=AdminClientRead)
+def update_admin_client(client_id: int, payload: AdminClientUpdate, db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    client = db.query(Client).options(joinedload(Client.user)).filter(Client.id == client_id).one_or_none()
+    if client is None:
+        raise HTTPException(status_code=404, detail="Client not found")
+    values = payload.model_dump(exclude_unset=True)
+    email = values.pop("email", None)
+    password = values.pop("password", None)
+    if email is not None:
+        email = email.strip().lower()
+        if "@" not in email or "." not in email.rsplit("@", 1)[-1]:
+            raise HTTPException(status_code=422, detail="A valid email address is required")
+        client.user.email = email
+    if password:
+        client.user.password_hash = hash_password(password)
+    for field, value in values.items():
+        setattr(client, field, value)
+    if "full_name" in values:
+        client.user.display_name = client.full_name
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="An account with this email already exists")
+    db.refresh(client)
+    return _admin_client_cards([client], db)[0]
+
+
+@admin_router.delete("/clients/{client_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_admin_client(client_id: int, db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    client = db.query(Client).options(joinedload(Client.user)).filter(Client.id == client_id).one_or_none()
+    if client is None:
+        raise HTTPException(status_code=404, detail="Client not found")
+    user = client.user
+    # Payments refer to memberships without ON DELETE CASCADE, so clear them first.
+    db.query(Payment).filter(Payment.client_id == client.id).delete(synchronize_session=False)
+    db.delete(client)
+    db.flush()
+    db.delete(user)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @admin_router.get("/clients/{client_id}", response_model=AdminClientRead)

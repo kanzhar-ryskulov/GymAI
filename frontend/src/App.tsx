@@ -1,6 +1,8 @@
-import { FormEvent, useEffect, useState } from 'react'
+import { FormEvent, useEffect, useRef, useState } from 'react'
+import { QRCodeSVG } from 'qrcode.react'
+import type { IScannerControls } from '@zxing/browser'
 
-type User = { id: number; email: string; role: string; registered_at: string }
+type User = { id: number; email: string; role: string; registered_at: string; full_name: string; avatar_data: string | null }
 type Client = { id: number; full_name: string; goal: string; level: string; days_per_week: number; height_cm: number; weight_kg: number | null }
 type MembershipType = { id: number; name: string; duration_days: number; price: number; is_active: boolean }
 type Membership = { id: number; membership_type_id: number; start_date: string; end_date: string; status: string; renewed: boolean }
@@ -13,13 +15,21 @@ type WorkoutProgram = {
 }
 type ProgressData = { weight_history: { id: number; measured_at: string; weight_kg: number; body_fat_percent: number | null }[]; completed_tasks: number; total_tasks: number; task_completion_percent: number; visits_count: number; visits_this_week: number }
 type WeeklyTask = { id: number; title: string; description: string; is_completed: boolean; completed: boolean; week_start: string }
-type AdminClient = { id: number; full_name: string; email: string; goal: string; level: string; days_per_week: number; membership: { id: number; name: string; start_date: string; end_date: string; status: string; renewed: boolean } | null; last_visit: { visited_at: string; duration_minutes: number } | null }
+type PersonalTask = { id: number; title: string; description: string; due_date: string | null; priority: 'low' | 'normal' | 'high'; is_completed: boolean; created_at: string; completed_at: string | null }
+type AdminClient = { id: number; full_name: string; email: string; birth_date: string; gender: string; height_cm: number; goal: string; level: string; days_per_week: number; membership: { id: number; name: string; start_date: string; end_date: string; status: string; renewed: boolean } | null; last_visit: { visited_at: string; duration_minutes: number } | null }
+type AdminClientForm = { email: string; password: string; full_name: string; birth_date: string; gender: string; height_cm: string; goal: string; level: string; days_per_week: string }
 type AdminClientPage = { items: AdminClient[]; total: number; limit: number; offset: number }
 type DashboardSummary = { active_clients: number; active_memberships: number; monthly_revenue: number; average_visits: number; new_clients: number; renewals: number }
 type AdminVisit = { id: number; client_id: number; visited_at: string; duration_minutes: number; created_by: number | null }
+type DailyCheckinCode = { code: string; expires_at: string }
 type ChurnRisk = { client_id: number; full_name: string; email: string; churn_probability: number }
 type ClientSegment = { client_id: number; cluster_id: number; segment: string; visits_per_week: number; average_visit_duration_minutes: number; days_since_last_visit: number; client_tenure_days: number; renewal_count: number }
 type ModelMetrics = { churn: { selected_model: string; train_rows: number; test_rows: number; models: Record<string, { accuracy: number; precision: number; recall: number; f1: number; roc_auc: number; confusion_matrix: number[][] }> } | null; segmentation: { clients: number; selected_k: number; selected_silhouette_score: number; candidate_metrics: { k: number; silhouette_score: number | null; inertia: number }[]; cluster_profiles: { cluster_id: number; segment: string; clients: number }[] } | null }
+type ForecastData = { generated_at: string; history_start: string; history_end: string; history_days: number; validation_days: number; metrics: Record<'visits' | 'revenue', { mae: number; mape_percent: number | null; mape_nonzero_days: number }>; forecast: { date: string; visits: number; revenue: number }[] }
+function extractCheckinCode(value: string): string | null {
+  try { return new URL(value).searchParams.get('checkin') }
+  catch { return /^\d{4}-\d{2}-\d{2}\.[\w-]+$/.test(value) ? value : null }
+}
 
 async function api<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
@@ -30,8 +40,18 @@ async function api<T>(path: string, token: string, init: RequestInit = {}): Prom
     const body = await response.json().catch(() => ({}))
     const detail = typeof body.detail === 'string' ? body.detail : ''
     if (response.status === 401) throw new Error('Сессия завершилась. Войдите снова.')
-    if (response.status === 403) throw new Error('У вашей учётной записи нет прав для этого действия.')
-    if (response.status === 422) throw new Error('Проверьте введённые значения и допустимые диапазоны.')
+    if (response.status === 403) {
+      if (detail.includes('active membership')) throw new Error('Посещение не отмечено: для отметки нужен действующий абонемент.')
+      if (detail === 'Client access required') throw new Error('QR-отметку может выполнить только клиент. Войдите в клиентский аккаунт.')
+      if (detail === 'Administrator access required') throw new Error('Для этого действия нужна учётная запись администратора.')
+      throw new Error('У вашей учётной записи нет прав для этого действия.')
+    }
+    if (response.status === 422) {
+      if (detail.includes('Add a current body weight before generating a nutrition plan')) {
+        throw new Error('Для программы нужен актуальный замер веса. Добавьте его в разделе «Прогресс», затем попробуйте снова.')
+      }
+      throw new Error('Проверьте введённые значения и допустимые диапазоны.')
+    }
     throw new Error(detail || 'Не удалось выполнить запрос к серверу.')
   }
   if (response.status === 204) return undefined as T
@@ -42,6 +62,7 @@ const goalNames: Record<string, string> = { weight_loss: 'Снижение ве�
 const levelNames: Record<string, string> = { beginner: 'Начинающий', intermediate: 'Средний', advanced: 'Продвинутый' }
 const emptyForm: MembershipTypeForm = { name: '', duration_days: 30, price: 5000, is_active: true }
 const emptyProfileForm: ProfileForm = { height_cm: '', weight_kg: '', goal: 'maintenance', level: 'beginner', days_per_week: '3' }
+const emptyAdminClientForm: AdminClientForm = { email: '', password: '', full_name: '', birth_date: '2000-01-01', gender: 'other', height_cm: '170', goal: 'maintenance', level: 'beginner', days_per_week: '3' }
 
 export default function App() {
   const [token, setToken] = useState(() => localStorage.getItem('gymai_token') ?? '')
@@ -59,12 +80,22 @@ export default function App() {
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [busy, setBusy] = useState(false)
-  const [activeSection, setActiveSection] = useState<'overview' | 'workouts' | 'progress' | 'clients' | 'dashboard' | 'visits' | 'ml'>('overview')
+  const [activeSection, setActiveSection] = useState<'overview' | 'workouts' | 'progress' | 'checkin' | 'clients' | 'dashboard' | 'visits' | 'ml' | 'forecast' | 'account'>('overview')
+  const [accountName, setAccountName] = useState('')
+  const [accountCurrentPassword, setAccountCurrentPassword] = useState('')
+  const [accountNewPassword, setAccountNewPassword] = useState('')
+  const [accountAvatar, setAccountAvatar] = useState<string | null>(null)
   const [program, setProgram] = useState<WorkoutProgram | null>(null)
   const [programLoading, setProgramLoading] = useState(false)
   const [programError, setProgramError] = useState('')
   const [progress, setProgress] = useState<ProgressData | null>(null)
   const [weeklyTasks, setWeeklyTasks] = useState<WeeklyTask[]>([])
+  const [personalTasks, setPersonalTasks] = useState<PersonalTask[]>([])
+  const [personalTaskTitle, setPersonalTaskTitle] = useState('')
+  const [personalTaskDescription, setPersonalTaskDescription] = useState('')
+  const [personalTaskDueDate, setPersonalTaskDueDate] = useState('')
+  const [personalTaskPriority, setPersonalTaskPriority] = useState<'low' | 'normal' | 'high'>('normal')
+  const [editingPersonalTaskId, setEditingPersonalTaskId] = useState<number | null>(null)
   const [progressLoading, setProgressLoading] = useState(false)
   const [progressError, setProgressError] = useState('')
   const [metricWeight, setMetricWeight] = useState('')
@@ -74,6 +105,9 @@ export default function App() {
   const [clientSearch, setClientSearch] = useState('')
   const [membershipFilter, setMembershipFilter] = useState('')
   const [goalFilter, setGoalFilter] = useState('')
+  const [adminClientForm, setAdminClientForm] = useState<AdminClientForm>(emptyAdminClientForm)
+  const [editingAdminClientId, setEditingAdminClientId] = useState<number | null>(null)
+  const [clientFormOpen, setClientFormOpen] = useState(false)
   const [dashboardSummary, setDashboardSummary] = useState<DashboardSummary | null>(null)
   const [dashboardLoading, setDashboardLoading] = useState(false)
   const [dashboardError, setDashboardError] = useState('')
@@ -81,6 +115,12 @@ export default function App() {
   const [visitClients, setVisitClients] = useState<AdminClient[]>([])
   const [visitsLoading, setVisitsLoading] = useState(false)
   const [visitsError, setVisitsError] = useState('')
+  const [dailyCheckinCode, setDailyCheckinCode] = useState<DailyCheckinCode | null>(null)
+  const [checkinCodeError, setCheckinCodeError] = useState('')
+  const [scannerActive, setScannerActive] = useState(false)
+  const [scannerError, setScannerError] = useState('')
+  const [scannerStatus, setScannerStatus] = useState('')
+  const scannerVideo = useRef<HTMLVideoElement>(null)
   const [visitClientId, setVisitClientId] = useState('')
   const [visitFilterClientId, setVisitFilterClientId] = useState('')
   const [visitDuration, setVisitDuration] = useState('60')
@@ -96,11 +136,87 @@ export default function App() {
   const [churnError, setChurnError] = useState('')
   const [segmentError, setSegmentError] = useState('')
   const [metricsError, setMetricsError] = useState('')
+  const [forecast, setForecast] = useState<ForecastData | null>(null)
+  const [forecastLoading, setForecastLoading] = useState(false)
+  const [forecastError, setForecastError] = useState('')
+  const [forecastHorizon, setForecastHorizon] = useState<30 | 90 | 365>(90)
+  const [forecastMetric, setForecastMetric] = useState<'visits' | 'revenue'>('visits')
 
   async function loadMembershipTypes(accessToken = token) {
     const types = await api<MembershipType[]>('/membership-types', accessToken)
     setMembershipTypes(types)
   }
+
+  async function submitScannedCheckin(code: string) {
+    setScannerError(''); setScannerStatus(''); setError(''); setSuccess('')
+    try {
+      await api<AdminVisit>('/client/visits/check-in', token, { method: 'POST', body: JSON.stringify({ code }) })
+      setScannerStatus('Посещение отмечено. Хорошей тренировки!')
+      setSuccess('Посещение отмечено. Хорошей тренировки!')
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : ''
+      const localized = message.includes('already been recorded')
+        ? 'Сегодня посещение уже отмечено.'
+        : message.includes('active membership')
+          ? 'Для отметки нужен действующий абонемент.'
+          : message.includes('expired or is invalid')
+            ? 'QR-код устарел. Попросите администратора обновить его.'
+            : message || 'Не удалось отметить посещение.'
+      setScannerError(localized); setScannerStatus(localized); setError(localized)
+    }
+  }
+
+  async function startCheckinScanner() {
+    setScannerError(''); setScannerStatus('')
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setScannerError('Для сканирования прямо здесь нужен HTTPS. Пока откройте стандартную Камеру iPhone и наведите на QR: ссылка откроет GymAI и автоматически отметит визит.')
+      return
+    }
+    setScannerActive(true)
+  }
+
+  function stopCheckinScanner() {
+    setScannerActive(false)
+  }
+
+  useEffect(() => {
+    if (!scannerActive || activeSection !== 'checkin') return
+    const video = scannerVideo.current
+    if (!video) return
+    let scanning = true
+    let controls: IScannerControls | null = null
+    void import('@zxing/browser').then(({ BrowserQRCodeReader }) => {
+      if (!scanning) return null
+      const reader = new BrowserQRCodeReader()
+      return reader.decodeFromConstraints(
+        { video: { facingMode: { ideal: 'environment' } }, audio: false },
+        video,
+        (result, _error, callbackControls) => {
+          if (!scanning || !result) return
+          const checkinCode = extractCheckinCode(result.getText())
+          if (!checkinCode) {
+            setScannerError('Это не QR-код GymAI. Наведите камеру на код, показанный администратором.')
+            return
+          }
+          scanning = false
+          callbackControls.stop()
+          setScannerActive(false)
+          void submitScannedCheckin(checkinCode)
+        },
+      )
+    }).then(scannerControls => {
+      if (!scannerControls) return
+      controls = scannerControls
+      if (!scanning) scannerControls.stop()
+    }).catch(() => {
+      if (scanning) setScannerError('Не удалось открыть камеру. Разрешите доступ в настройках браузера и попробуйте снова.')
+    })
+    return () => {
+      scanning = false
+      controls?.stop()
+      setScannerActive(false)
+    }
+  }, [scannerActive, activeSection])
 
   useEffect(() => {
     if (!token) return
@@ -110,6 +226,8 @@ export default function App() {
         const currentUser = await api<User>('/auth/me', token)
         if (cancelled) return
         setUser(currentUser)
+        setAccountName(currentUser.full_name)
+        setAccountAvatar(currentUser.avatar_data)
         if (currentUser.role === 'admin') {
           const types = await api<MembershipType[]>('/membership-types', token)
           if (!cancelled) setMembershipTypes(types)
@@ -143,6 +261,43 @@ export default function App() {
     return () => { cancelled = true }
   }, [token])
 
+  useEffect(() => {
+    const code = new URLSearchParams(window.location.search).get('checkin')
+    if (!token || !code) return
+    let cancelled = false
+    async function submitCheckin() {
+      setError('')
+      try {
+        await api<AdminVisit>('/client/visits/check-in', token, {
+          method: 'POST',
+          body: JSON.stringify({ code }),
+        })
+        if (!cancelled) setSuccess('Посещение отмечено. Хорошей тренировки!')
+      } catch (reason) {
+        if (!cancelled) {
+          const message = reason instanceof Error ? reason.message : ''
+          setError(message.includes('already been recorded')
+            ? 'Сегодня посещение уже отмечено.'
+            : message.includes('active membership')
+              ? 'Для отметки нужен действующий абонемент.'
+              : message.includes('expired or is invalid')
+                ? 'QR-код устарел. Попросите администратора обновить его.'
+                : message || 'Не удалось отметить посещение.')
+        }
+      } finally {
+        if (!cancelled) window.history.replaceState({}, '', `${window.location.pathname}${window.location.hash}`)
+      }
+    }
+    void submitCheckin()
+    return () => { cancelled = true }
+  }, [token])
+
+  useEffect(() => {
+    if (activeSection !== 'visits') return
+    const timer = window.setInterval(() => { void loadDailyCheckinCode() }, 60_000)
+    return () => window.clearInterval(timer)
+  }, [activeSection, token])
+
   async function signIn(event: FormEvent) {
     event.preventDefault(); setError(''); setBusy(true)
     try {
@@ -158,8 +313,43 @@ export default function App() {
   function signOut() {
     localStorage.removeItem('gymai_token'); setToken(''); setUser(null); setClient(null)
     setMembershipTypes([]); setEditingId(null); setForm(emptyForm); setProfileForm(emptyProfileForm)
-    setProgram(null); setActiveSection('overview'); setProgramError(''); setProgress(null); setWeeklyTasks([])
+    setProgram(null); setActiveSection('overview'); setProgramError(''); setProgress(null); setWeeklyTasks([]); setPersonalTasks([])
     setMyMemberships([]); setPurchasingId(null); setEditingProfile(false); setError(''); setSuccess('')
+  }
+
+  function confirmSignOut() {
+    if (window.confirm('Выйти из аккаунта?')) signOut()
+  }
+
+  async function saveAccount(event: FormEvent) {
+    event.preventDefault(); setBusy(true); setError(''); setSuccess('')
+    try {
+      const updated = await api<User>('/auth/account', token, { method: 'PUT', body: JSON.stringify({
+        full_name: accountName.trim(), avatar_data: accountAvatar,
+        ...(accountNewPassword ? { current_password: accountCurrentPassword, new_password: accountNewPassword } : {}),
+      }) })
+      setUser(updated)
+      if (client) setClient({ ...client, full_name: updated.full_name })
+      setAccountName(updated.full_name); setAccountAvatar(updated.avatar_data)
+      setAccountCurrentPassword(''); setAccountNewPassword('')
+      setSuccess('Настройки аккаунта сохранены.')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось сохранить настройки аккаунта.') }
+    finally { setBusy(false) }
+  }
+
+  async function selectAccountPhoto(file?: File) {
+    if (!file) return
+    if (!file.type.startsWith('image/')) { setError('Выберите файл изображения.'); return }
+    const image = new Image()
+    image.onload = () => {
+      const canvas = document.createElement('canvas')
+      const scale = Math.min(1, 480 / Math.max(image.width, image.height))
+      canvas.width = Math.round(image.width * scale); canvas.height = Math.round(image.height * scale)
+      canvas.getContext('2d')?.drawImage(image, 0, 0, canvas.width, canvas.height)
+      setAccountAvatar(canvas.toDataURL('image/jpeg', 0.82)); setError('')
+    }
+    image.onerror = () => setError('Не удалось открыть это изображение.')
+    image.src = URL.createObjectURL(file)
   }
 
   function startEdit(item: MembershipType) {
@@ -241,11 +431,12 @@ export default function App() {
   async function loadProgress() {
     setProgressLoading(true); setProgressError('')
     try {
-      const [summary, tasks] = await Promise.all([
+      const [summary, tasks, personal] = await Promise.all([
         api<ProgressData>('/client/progress', token),
         api<WeeklyTask[]>('/client/tasks', token),
+        api<PersonalTask[]>('/client/personal-tasks', token),
       ])
-      setProgress(summary); setWeeklyTasks(tasks)
+      setProgress(summary); setWeeklyTasks(tasks); setPersonalTasks(personal)
     } catch (reason) { setProgressError(reason instanceof Error ? reason.message : 'Не удалось загрузить прогресс.') }
     finally { setProgressLoading(false) }
   }
@@ -271,6 +462,39 @@ export default function App() {
     await loadAdminClients(0)
   }
 
+  function startCreateClient() {
+    setAdminClientForm(emptyAdminClientForm); setEditingAdminClientId(null); setClientFormOpen(true); setError(''); setSuccess('')
+  }
+
+  function startEditClient(item: AdminClient) {
+    setAdminClientForm({ email: item.email, password: '', full_name: item.full_name, birth_date: item.birth_date, gender: item.gender, height_cm: String(item.height_cm), goal: item.goal, level: item.level, days_per_week: String(item.days_per_week) })
+    setEditingAdminClientId(item.id); setClientFormOpen(true); setError(''); setSuccess('')
+  }
+
+  async function saveAdminClient(event: FormEvent) {
+    event.preventDefault(); setBusy(true); setError(''); setSuccess('')
+    const payload = { ...adminClientForm, email: adminClientForm.email.trim(), full_name: adminClientForm.full_name.trim(), height_cm: Number(adminClientForm.height_cm), days_per_week: Number(adminClientForm.days_per_week), ...(editingAdminClientId && !adminClientForm.password ? { password: undefined } : {}) }
+    try {
+      await api<AdminClient>(editingAdminClientId ? `/admin/clients/${editingAdminClientId}` : '/admin/clients', token, { method: editingAdminClientId ? 'PATCH' : 'POST', body: JSON.stringify(payload) })
+      setClientFormOpen(false); setAdminClientForm(emptyAdminClientForm); setEditingAdminClientId(null)
+      await loadAdminClients(editingAdminClientId ? (adminClients?.offset ?? 0) : 0)
+      setSuccess(editingAdminClientId ? 'Данные клиента обновлены.' : 'Клиент добавлен.')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось сохранить клиента.') }
+    finally { setBusy(false) }
+  }
+
+  async function deleteAdminClient(item: AdminClient) {
+    if (!window.confirm(`Удалить клиента «${item.full_name}»? Его абонементы, посещения и история оплат также будут удалены.`)) return
+    setBusy(true); setError(''); setSuccess('')
+    try {
+      await api<void>(`/admin/clients/${item.id}`, token, { method: 'DELETE' })
+      const currentOffset = adminClients?.offset ?? 0
+      await loadAdminClients(Math.max(0, currentOffset - (adminClients?.items.length === 1 ? 20 : 0)))
+      setSuccess('Клиент и связанные данные удалены.')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось удалить клиента.') }
+    finally { setBusy(false) }
+  }
+
   async function openAdminDashboard() {
     setActiveSection('dashboard'); setDashboardLoading(true); setDashboardError('')
     try { setDashboardSummary(await api<DashboardSummary>('/admin/dashboard/summary', token)) }
@@ -291,6 +515,13 @@ export default function App() {
       if (!visitClientId && clientsPage.items[0]) setVisitClientId(String(clientsPage.items[0].id))
     } catch (reason) { setVisitsError(reason instanceof Error ? reason.message : 'Не удалось загрузить журнал посещений.') }
     finally { setVisitsLoading(false) }
+    void loadDailyCheckinCode()
+  }
+
+  async function loadDailyCheckinCode() {
+    setCheckinCodeError('')
+    try { setDailyCheckinCode(await api<DailyCheckinCode>('/admin/visits/checkin-qr', token)) }
+    catch (reason) { setCheckinCodeError(reason instanceof Error ? reason.message : 'Не удалось получить QR-код.') }
   }
 
   async function openAdminVisits() {
@@ -317,6 +548,13 @@ export default function App() {
   async function openMlAnalytics() {
     setActiveSection('ml')
     await loadMlAnalytics()
+  }
+
+  async function openForecast() {
+    setActiveSection('forecast'); setForecastLoading(true); setForecastError('')
+    try { setForecast(await api<ForecastData>('/admin/analytics/forecast', token)) }
+    catch (reason) { setForecastError(reason instanceof Error ? reason.message : 'Не удалось загрузить прогноз.') }
+    finally { setForecastLoading(false) }
   }
 
   async function exportChurnRisk() {
@@ -372,6 +610,40 @@ export default function App() {
     } catch (reason) { setProgressError(reason instanceof Error ? reason.message : 'Не удалось обновить задачу.') }
   }
 
+  function resetPersonalTaskForm() {
+    setPersonalTaskTitle(''); setPersonalTaskDescription(''); setPersonalTaskDueDate(''); setPersonalTaskPriority('normal'); setEditingPersonalTaskId(null)
+  }
+
+  function editPersonalTask(task: PersonalTask) {
+    setPersonalTaskTitle(task.title); setPersonalTaskDescription(task.description); setPersonalTaskDueDate(task.due_date ?? ''); setPersonalTaskPriority(task.priority); setEditingPersonalTaskId(task.id)
+  }
+
+  async function savePersonalTask(event: FormEvent) {
+    event.preventDefault(); setBusy(true); setProgressError('')
+    const payload = { title: personalTaskTitle.trim(), description: personalTaskDescription.trim(), due_date: personalTaskDueDate || null, priority: personalTaskPriority }
+    try {
+      await api<PersonalTask>(editingPersonalTaskId ? `/client/personal-tasks/${editingPersonalTaskId}` : '/client/personal-tasks', token, { method: editingPersonalTaskId ? 'PATCH' : 'POST', body: JSON.stringify(payload) })
+      resetPersonalTaskForm(); await loadProgress()
+    } catch (reason) { setProgressError(reason instanceof Error ? reason.message : 'Не удалось сохранить задачу.') }
+    finally { setBusy(false) }
+  }
+
+  async function togglePersonalTask(task: PersonalTask) {
+    try {
+      await api<PersonalTask>(`/client/personal-tasks/${task.id}`, token, { method: 'PATCH', body: JSON.stringify({ is_completed: !task.is_completed }) })
+      await loadProgress()
+    } catch (reason) { setProgressError(reason instanceof Error ? reason.message : 'Не удалось обновить задачу.') }
+  }
+
+  async function deletePersonalTask(task: PersonalTask) {
+    if (!window.confirm(`Удалить задачу «${task.title}»?`)) return
+    try {
+      await api<void>(`/client/personal-tasks/${task.id}`, token, { method: 'DELETE' })
+      if (editingPersonalTaskId === task.id) resetPersonalTaskForm()
+      await loadProgress()
+    } catch (reason) { setProgressError(reason instanceof Error ? reason.message : 'Не удалось удалить задачу.') }
+  }
+
   async function createProgram(recalculate = false) {
     setProgramLoading(true); setProgramError(''); setError('')
     try {
@@ -379,9 +651,7 @@ export default function App() {
       setProgram(result); setSuccess(recalculate ? 'Программа обновлена по вашему профилю.' : 'Персональная программа готова.')
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : ''
-      setProgramError(message.includes('current body weight')
-        ? 'Добавьте вес в профиле, чтобы рассчитать план питания, затем попробуйте снова.'
-        : message || 'Не удалось создать программу.')
+      setProgramError(message || 'Не удалось создать программу.')
     } finally { setProgramLoading(false) }
   }
 
@@ -391,7 +661,7 @@ export default function App() {
   if (!token) return <main className="login-shell"><section className="login-card"><div className="brand"><span className="brand-mark">G</span><span>GYM<span className="brand-ai">AI</span></span></div><p className="eyebrow">ЛИЧНЫЙ КАБИНЕТ</p><h1>Сильнее<br />с каждым днём.</h1><p className="login-copy">Тренировки, цели и прогресс — в одном месте.</p><form onSubmit={signIn}><label htmlFor="email">Электронная почта</label><input id="email" type="email" autoComplete="email" placeholder="you@example.com" value={email} onChange={e => setEmail(e.target.value)} required /><label htmlFor="password">Пароль</label><input id="password" type="password" autoComplete="current-password" placeholder="Введите пароль" value={password} onChange={e => setPassword(e.target.value)} required />{error && <p className="error">{error}</p>}<button className="primary-button" disabled={busy}>{busy ? 'Входим…' : 'Войти в кабинет'} <span>↗</span></button></form><p className="login-foot">Войдите с аккаунтом клиента или администратора.</p></section><aside className="login-art"><div className="art-orbit orbit-one"/><div className="art-orbit orbit-two"/><div className="art-caption"><span className="live-dot"/> ТВОЙ ПУТЬ НАЧИНАЕТСЯ ЗДЕСЬ</div><div className="art-stat"><span>01</span><div><strong>Цель задаёт направление</strong><small>Планируй. Тренируйся. Расти.</small></div><span className="art-arrow">↗</span></div><div className="art-figure">G<span>.</span></div></aside></main>
 
   const isAdmin = user?.role === 'admin'
-  return <div className="app-shell"><aside className="sidebar"><div className="brand"><span className="brand-mark">G</span><span>GYM<span className="brand-ai">AI</span></span></div><p className="nav-label">МЕНЮ</p><button className={`nav-item ${activeSection === 'overview' ? 'active' : ''}`} onClick={() => setActiveSection('overview')}><span>▦</span>{isAdmin ? 'Абонементы' : 'Обзор'}</button>{isAdmin && <><button className={`nav-item ${activeSection === 'dashboard' ? 'active' : ''}`} onClick={openAdminDashboard}><span>▤</span> Аналитика</button><button className={`nav-item ${activeSection === 'clients' ? 'active' : ''}`} onClick={openAdminClients}><span>♙</span> Клиенты</button><button className={`nav-item ${activeSection === 'visits' ? 'active' : ''}`} onClick={openAdminVisits}><span>◷</span> Посещения</button><button className={`nav-item ${activeSection === 'ml' ? 'active' : ''}`} onClick={openMlAnalytics}><span>⌁</span> ML-аналитика</button></>}{!isAdmin && <><button className={`nav-item ${activeSection === 'workouts' ? 'active' : ''}`} onClick={openWorkouts}><span>◷</span> Тренировки</button><button className={`nav-item ${activeSection === 'progress' ? 'active' : ''}`} onClick={openProgress}><span>⌁</span> Прогресс</button></>}<div className="sidebar-bottom"><div className="help-card"><span className="help-icon">✳</span><strong>{isAdmin ? 'Управляйте предложением' : 'Твой темп —'}<br />{isAdmin ? 'зала' : 'твой результат'}</strong><p>{isAdmin ? 'Создавайте и обновляйте абонементы.' : 'Регулярность важнее идеала.'}</p></div><button className="profile-mini" onClick={signOut}><span className="avatar">{isAdmin ? 'A' : client?.full_name?.[0] ?? 'G'}</span><span><strong>{isAdmin ? 'Администратор' : client?.full_name ?? 'Участник GymAI'}</strong><small>Выйти из аккаунта</small></span><span className="logout">↗</span></button></div></aside><main className="dashboard"><header className="topbar"><div><span className="breadcrumb">GYMAI <span>/</span> {isAdmin ? 'АДМИНИСТРИРОВАНИЕ' : 'ЛИЧНЫЙ КАБИНЕТ'}</span><h1>{isAdmin ? 'Управление абонементами' : `Добро пожаловать${client ? `, ${client.full_name.split(' ')[0]}` : ''}`} <span className="wave">✳</span></h1></div><div className="top-actions"><span className="today"><span className="live-dot"/> {isAdmin ? 'ПАНЕЛЬ АДМИНИСТРАТОРА' : 'ВАШ ПРОФИЛЬ'}</span><span className="avatar avatar-top">{isAdmin ? 'A' : client?.full_name?.[0] ?? 'G'}</span></div></header>
+  return <div className="app-shell"><aside className="sidebar"><div className="brand"><span className="brand-mark">G</span><span>GYM<span className="brand-ai">AI</span></span></div><nav className="nav-list"><p className="nav-label">МЕНЮ</p><button className={`nav-item ${activeSection === 'overview' ? 'active' : ''}`} onClick={() => setActiveSection('overview')}><span>▦</span>{isAdmin ? 'Абонементы' : 'Обзор'}</button>{isAdmin && <><button className={`nav-item ${activeSection === 'dashboard' ? 'active' : ''}`} onClick={openAdminDashboard}><span>▤</span> Аналитика</button><button className={`nav-item ${activeSection === 'clients' ? 'active' : ''}`} onClick={openAdminClients}><span>♙</span> Клиенты</button><button className={`nav-item ${activeSection === 'visits' ? 'active' : ''}`} onClick={openAdminVisits}><span>◷</span> Посещения</button><button className={`nav-item ${activeSection === 'ml' ? 'active' : ''}`} onClick={openMlAnalytics}><span>⌁</span> ML-аналитика</button><button className={`nav-item ${activeSection === 'forecast' ? 'active' : ''}`} onClick={openForecast}><span>↗</span> Прогноз</button></>}{!isAdmin && <><button className={activeSection === 'checkin' ? 'nav-item active' : 'nav-item'} onClick={() => setActiveSection('checkin')}><span>▣</span>Отметить визит</button><button className={`nav-item ${activeSection === 'workouts' ? 'active' : ''}`} onClick={openWorkouts}><span>◷</span> Тренировки</button><button className={`nav-item ${activeSection === 'progress' ? 'active' : ''}`} onClick={openProgress}><span>⌁</span> Прогресс</button></>}</nav><div className="sidebar-bottom"><div className="help-card"><span className="help-icon">✳</span><strong>{isAdmin ? 'Управляйте предложением' : 'Твой темп —'}<br />{isAdmin ? 'зала' : 'твой результат'}</strong><p>{isAdmin ? 'Создавайте и обновляйте абонементы.' : 'Регулярность важнее идеала.'}</p></div><button className="profile-mini" onClick={() => setActiveSection('account')}><span className="avatar">{accountAvatar ? <img src={accountAvatar} alt="Profile" /> : (accountName?.[0] ?? "G")}</span><span><strong>{accountName || (isAdmin ? 'Администратор' : client?.full_name ?? 'Участник GymAI')}</strong><small>Настройки аккаунта</small></span><span className="logout">↗</span></button></div></aside><main className="dashboard"><header className="topbar"><div><span className="breadcrumb">GYMAI <span>/</span> {isAdmin ? 'АДМИНИСТРИРОВАНИЕ' : 'ЛИЧНЫЙ КАБИНЕТ'}</span><h1>{isAdmin ? 'Управление абонементами' : `Добро пожаловать${client ? `, ${client.full_name.split(' ')[0]}` : ''}`} <span className="wave">✳</span></h1></div><div className="top-actions"><span className="today"><span className="live-dot"/> {isAdmin ? 'ПАНЕЛЬ АДМИНИСТРАТОРА' : 'ВАШ ПРОФИЛЬ'}</span><span className="avatar avatar-top">{accountAvatar ? <img src={accountAvatar} alt="Profile" /> : (accountName?.[0] ?? "G")}</span></div></header>
     {error && <div className="notice" role="alert">{error}</div>}{success && <div className="success-notice" role="status">{success}</div>}
     {isAdmin ? <>
       {activeSection === 'overview' && <>
@@ -410,6 +680,7 @@ export default function App() {
       {activeSection === 'visits' && <section className="visits-page">
         <div className="section-heading"><div><span className="eyebrow">CRM · ЖУРНАЛ</span><h2>Посещения зала.</h2></div><span className="section-count">ПОСЛЕДНИЕ {adminVisits.length}</span></div>
         {visitsError && <div className="notice" role="alert">{visitsError}</div>}
+        <section className="checkin-qr-card"><div className="checkin-qr-copy"><span className="eyebrow">ОТМЕТКА ПО QR-КОДУ</span><h3>Покажите код у входа.</h3><p>Клиент сканирует QR камерой телефона. Если он вошёл в GymAI и у него есть действующий абонемент, посещение отметится автоматически.</p><small>{dailyCheckinCode ? `Код действует до ${new Date(dailyCheckinCode.expires_at).toLocaleString('ru-RU', { hour: '2-digit', minute: '2-digit', day: 'numeric', month: 'long' })}` : 'Код обновляется каждый день.'}</small><small>Для сканирования телефоном откройте GymAI по сетевому адресу компьютера, а не через localhost.</small><button className="secondary-button" onClick={loadDailyCheckinCode} disabled={!dailyCheckinCode && Boolean(checkinCodeError)}>Обновить код</button>{checkinCodeError && <span className="checkin-qr-error" role="alert">Не удалось загрузить QR-код: {checkinCodeError}</span>}</div><div className="checkin-qr-image">{dailyCheckinCode ? <QRCodeSVG value={`${window.location.origin}${window.location.pathname}?checkin=${encodeURIComponent(dailyCheckinCode.code)}`} size={220} level="M" includeMargin aria-label="Ежедневный QR-код отметки посещения"/> : <div className="qr-placeholder">{checkinCodeError ? 'QR-код недоступен' : 'Загружаем код…'}</div>}</div></section>
         <div className="visits-layout"><section className="visit-form-card"><div className="section-heading compact"><div><span className="eyebrow">НОВАЯ ЗАПИСЬ</span><h3>Отметить визит.</h3></div></div><form className="visit-form" onSubmit={recordAdminVisit}><label htmlFor="visit-client">Клиент</label><select id="visit-client" value={visitClientId} onChange={event => setVisitClientId(event.target.value)} required><option value="">Выберите клиента</option>{visitClients.map(item => <option key={item.id} value={item.id}>{item.full_name} · {item.email}</option>)}</select><label htmlFor="visit-datetime">Дата и время</label><input id="visit-datetime" type="datetime-local" value={visitDateTime} onChange={event => setVisitDateTime(event.target.value)} required/><label htmlFor="visit-duration">Длительность, минут</label><input id="visit-duration" type="number" min="1" max="600" step="1" value={visitDuration} onChange={event => setVisitDuration(event.target.value)} required/><button className="primary-button" disabled={visitsLoading || visitClients.length === 0}>{visitsLoading ? 'Сохраняем…' : 'Зарегистрировать визит'} <span>↗</span></button>{visitClients.length === 0 && !visitsLoading && <small>Добавьте клиента, чтобы внести посещение.</small>}</form></section>
           <section className="visit-list-card"><div className="section-heading compact"><div><span className="eyebrow">ИСТОРИЯ ПОСЕЩЕНИЙ</span><h3>Последние визиты.</h3></div><form className="visit-filter" onSubmit={event => { event.preventDefault(); void loadAdminVisits(visitFilterClientId) }}><select aria-label="Фильтр по клиенту" value={visitFilterClientId} onChange={event => setVisitFilterClientId(event.target.value)}><option value="">Все клиенты</option>{visitClients.map(item => <option key={item.id} value={item.id}>{item.full_name}</option>)}</select><button className="secondary-button" disabled={visitsLoading}>Фильтр</button></form></div>
             {visitsLoading ? <div className="empty-state">Загружаем журнал…</div> : adminVisits.length === 0 ? <div className="crm-empty">Посещений пока нет.</div> : <div className="visit-list">{adminVisits.map(visit => { const client = visitClients.find(item => item.id === visit.client_id); return <article className="visit-row" key={visit.id}><span className="visit-icon">◷</span><div className="visit-client"><strong>{client?.full_name ?? `Клиент #${visit.client_id}`}</strong><small>{client?.email ?? ''}</small></div><div className="visit-time"><strong>{new Date(visit.visited_at).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short', year: 'numeric' })}</strong><small>{new Date(visit.visited_at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}</small></div><span className="visit-duration">{visit.duration_minutes} мин.</span></article>})}</div>}
@@ -423,10 +694,45 @@ export default function App() {
         {mlTab === 'segments' && <section className="ml-panel"><div className="section-heading compact"><div><span className="eyebrow">ПОВЕДЕНИЕ КЛИЕНТОВ</span><h3>Сегменты аудитории.</h3></div><span className="section-count">{segmentRows.length} ПОКАЗАНО</span></div>{segmentError ? <div className="ml-artifact-error"><strong>Сегментация недоступна</strong><p>{segmentError}</p><small>Создайте демонстрационные данные и запустите backend/scripts/segment_clients.py.</small></div> : mlLoading ? <div className="empty-state">Загружаем сегменты…</div> : segmentRows.length === 0 ? <div className="crm-empty">Сегментов пока нет.</div> : <div className="crm-table-wrap"><table className="crm-table"><thead><tr><th>Клиент</th><th>Сегмент</th><th>Визитов в неделю</th><th>Дней с последнего визита</th><th>Продлений</th></tr></thead><tbody>{segmentRows.map(row => <tr key={row.client_id}><td><strong>Клиент #{row.client_id}</strong></td><td><span className="segment-chip">{row.segment}</span></td><td>{row.visits_per_week}</td><td>{row.days_since_last_visit}</td><td>{row.renewal_count}</td></tr>)}</tbody></table></div>}</section>}
         {mlTab === 'metrics' && <section className="ml-panel"><div className="section-heading compact"><div><span className="eyebrow">КАЧЕСТВО МОДЕЛЕЙ</span><h3>Метрики на отложенной выборке.</h3></div></div>{metricsError ? <div className="ml-artifact-error"><strong>Метрики пока не готовы</strong><p>{metricsError}</p><small>Обучите модель оттока и сегментацию клиентов, чтобы сохранить артефакты в ml/artifacts/.</small></div> : mlLoading || !modelMetrics ? <div className="empty-state">Загружаем метрики…</div> : <div className="model-metrics-grid">{modelMetrics.churn && <article className="model-metric-card"><span className="eyebrow">ПРОГНОЗ ОТТОКА</span><h4>{modelMetrics.churn.selected_model}</h4><p>{modelMetrics.churn.train_rows} строк для обучения · {modelMetrics.churn.test_rows} для проверки</p><div className="quality-metrics">{Object.entries(modelMetrics.churn.models[modelMetrics.churn.selected_model] ?? {}).filter(([key]) => key !== 'confusion_matrix').map(([key, value]) => <div key={key}><strong>{(Number(value) * 100).toFixed(1)}%</strong><small>{key.toUpperCase().replace('_', '-')}</small></div>)}</div></article>}{modelMetrics.segmentation && <article className="model-metric-card"><span className="eyebrow">СЕГМЕНТАЦИЯ · K-MEANS</span><h4>{modelMetrics.segmentation.selected_k} сегмента</h4><p>{modelMetrics.segmentation.clients} клиентов · silhouette score {(modelMetrics.segmentation.selected_silhouette_score ?? 0).toFixed(3)}</p><div className="segment-summary">{modelMetrics.segmentation.cluster_profiles.map(cluster => <div key={cluster.cluster_id}><span>{cluster.segment}</span><strong>{cluster.clients}</strong></div>)}</div></article>}{!modelMetrics.churn && !modelMetrics.segmentation && <div className="crm-empty">Метрики моделей ещё не созданы.</div>}</div>}</section>}
       </section>}
+      {activeSection === 'forecast' && <section className="forecast-page">
+        <div className="section-heading"><div><span className="eyebrow">ПЛАНИРОВАНИЕ ЗАЛА</span><h2>Прогноз посещаемости и выручки.</h2></div><button className="secondary-button" onClick={openForecast} disabled={forecastLoading}>{forecastLoading ? 'Обновляем…' : 'Обновить прогноз'}</button></div>
+        {forecastLoading && !forecast ? <div className="empty-state">Рассчитываем прогноз…</div> : forecastError ? <div className="ml-artifact-error" role="alert"><strong>Прогноз пока недоступен</strong><p>{forecastError}</p><small>Для расчёта нужно не менее 37 дней истории посещений или оплат. Проверьте журнал посещений и данные об оплатах.</small></div> : forecast && <>
+          <div className="forecast-controls"><div className="forecast-switch" role="group" aria-label="Показатель прогноза"><button className={forecastMetric === 'visits' ? 'active' : ''} onClick={() => setForecastMetric('visits')}>Посещения</button><button className={forecastMetric === 'revenue' ? 'active' : ''} onClick={() => setForecastMetric('revenue')}>Выручка</button></div><div className="forecast-switch" role="group" aria-label="Период прогноза">{([30, 90, 365] as const).map(days => <button key={days} className={forecastHorizon === days ? 'active' : ''} onClick={() => setForecastHorizon(days)}>{days === 365 ? '12 месяцев' : `${days} дней`}</button>)}</div></div>
+          {(() => {
+            const points = forecast.forecast.slice(0, forecastHorizon)
+            const values = points.map(point => point[forecastMetric])
+            const maxValue = Math.max(1, ...values)
+            const chartPoints = values.map((value, index) => `${(index / Math.max(1, values.length - 1)) * 1000},${190 - (value / maxValue) * 165}`).join(' ')
+            const total = values.reduce((sum, value) => sum + value, 0)
+            const metric = forecast.metrics[forecastMetric]
+            return <>
+              <div className="forecast-summary"><article className="forecast-summary-card"><span className="eyebrow">ПРОГНОЗ · {forecastHorizon === 365 ? '12 МЕСЯЦЕВ' : `${forecastHorizon} ДНЕЙ`}</span><strong>{Math.round(total).toLocaleString('ru-RU')}</strong><small>{forecastMetric === 'visits' ? 'ожидаемых посещений' : 'сом ожидаемой выручки'}</small></article><article className="forecast-summary-card"><span className="eyebrow">СРЕДНЕЕ ЗА ДЕНЬ</span><strong>{(total / Math.max(1, values.length)).toLocaleString('ru-RU', { maximumFractionDigits: forecastMetric === 'visits' ? 1 : 0 })}</strong><small>{forecastMetric === 'visits' ? 'посещений в день' : 'сом в день'}</small></article><article className="forecast-summary-card"><span className="eyebrow">ИСТОРИЯ ДАННЫХ</span><strong>{forecast.history_days}</strong><small>дней · проверка на {forecast.validation_days} днях</small></article></div>
+              <section className="forecast-chart-card"><div className="forecast-chart-heading"><div><span className="eyebrow">ОЖИДАЕМАЯ ДИНАМИКА</span><h3>{forecastMetric === 'visits' ? 'Посещения по дням' : 'Выручка по дням'}</h3></div><span className="forecast-chart-unit">{forecastMetric === 'visits' ? 'визиты' : 'сом'}</span></div><div className="forecast-chart-wrap"><svg viewBox="0 0 1000 220" preserveAspectRatio="none" role="img" aria-label={`${forecastHorizon}-дневный прогноз: ${forecastMetric === 'visits' ? 'посещения' : 'выручка'}`}><line x1="0" y1="25" x2="1000" y2="25"/><line x1="0" y1="107" x2="1000" y2="107"/><line x1="0" y1="190" x2="1000" y2="190"/><polyline points={chartPoints}/></svg></div><div className="forecast-chart-dates"><span>{new Date(points[0]?.date ?? '').toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' })}</span><span>{new Date(points[Math.floor(points.length / 2)]?.date ?? '').toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' })}</span><span>{new Date(points[points.length - 1]?.date ?? '').toLocaleDateString('ru-RU', { day: 'numeric', month: 'short', year: 'numeric' })}</span></div></section>
+              <div className="forecast-quality"><strong>Точность на исторических данных</strong><span>Средняя абсолютная ошибка: {metric.mae.toLocaleString('ru-RU', { maximumFractionDigits: 1 })} {forecastMetric === 'visits' ? 'визита' : 'сом'}</span><span>MAPE: {metric.mape_percent == null ? 'недостаточно ненулевых дней' : `${metric.mape_percent.toLocaleString('ru-RU', { maximumFractionDigits: 1 })}%`}</span><small>Оценка выполнена на последних {forecast.validation_days} днях истории. Это ориентир для планирования, а не гарантия фактических значений.</small></div>
+            </>
+          })()}
+        </>}
+      </section>}
       {activeSection === 'clients' && <section className="crm-clients">
         <div className="section-heading"><div><span className="eyebrow">CRM · КАРТОТЕКА</span><h2>Клиенты зала.</h2></div><span className="section-count">{adminClients?.total ?? 0} ВСЕГО</span></div>
+        <div className="client-management-actions"><button type="button" className="primary-button" onClick={startCreateClient}><span>Добавить клиента</span><span>＋</span></button></div>
+        {clientFormOpen && <form className="client-editor" onSubmit={saveAdminClient}>
+          <div className="client-editor-heading"><div><span className="eyebrow">КАРТОЧКА КЛИЕНТА</span><h3>{editingAdminClientId ? 'Редактирование клиента' : 'Новый клиент'}</h3></div><button type="button" className="secondary-button" onClick={() => setClientFormOpen(false)}>Закрыть</button></div>
+          <div className="client-editor-grid">
+            <label>Имя<input value={adminClientForm.full_name} onChange={event => setAdminClientForm({ ...adminClientForm, full_name: event.target.value })} minLength={2} maxLength={200} required /></label>
+            <label>Электронная почта<input type="email" value={adminClientForm.email} onChange={event => setAdminClientForm({ ...adminClientForm, email: event.target.value })} required /></label>
+            <label>{editingAdminClientId ? 'Новый пароль (необязательно)' : 'Пароль'}<input type="password" autoComplete="new-password" value={adminClientForm.password} onChange={event => setAdminClientForm({ ...adminClientForm, password: event.target.value })} minLength={8} maxLength={128} required={!editingAdminClientId} /></label>
+            <label>Дата рождения<input type="date" value={adminClientForm.birth_date} onChange={event => setAdminClientForm({ ...adminClientForm, birth_date: event.target.value })} required /></label>
+            <label>Пол<select value={adminClientForm.gender} onChange={event => setAdminClientForm({ ...adminClientForm, gender: event.target.value })}><option value="female">Женский</option><option value="male">Мужской</option><option value="other">Не указан</option></select></label>
+            <label>Рост, см<input type="number" min={120} max={230} value={adminClientForm.height_cm} onChange={event => setAdminClientForm({ ...adminClientForm, height_cm: event.target.value })} required /></label>
+            <label>Цель<select value={adminClientForm.goal} onChange={event => setAdminClientForm({ ...adminClientForm, goal: event.target.value })}><option value="weight_loss">Снижение веса</option><option value="muscle_gain">Набор мышц</option><option value="endurance">Выносливость</option><option value="maintenance">Поддержание формы</option></select></label>
+            <label>Уровень<select value={adminClientForm.level} onChange={event => setAdminClientForm({ ...adminClientForm, level: event.target.value })}><option value="beginner">Начинающий</option><option value="intermediate">Средний</option><option value="advanced">Продвинутый</option></select></label>
+            <label>Тренировок в неделю<input type="number" min={1} max={7} value={adminClientForm.days_per_week} onChange={event => setAdminClientForm({ ...adminClientForm, days_per_week: event.target.value })} required /></label>
+          </div>
+          <div className="client-editor-actions"><button type="button" className="secondary-button" onClick={() => setClientFormOpen(false)}>Отмена</button><button className="primary-button" disabled={busy}>{busy ? 'Сохраняем…' : editingAdminClientId ? 'Сохранить изменения' : 'Создать клиента'} <span>↗</span></button></div>
+        </form>}
         <form className="client-filters" onSubmit={submitClientFilters}><div className="client-search-field"><label htmlFor="client-search">Поиск клиента</label><input id="client-search" type="search" placeholder="Имя или электронная почта" value={clientSearch} onChange={event => setClientSearch(event.target.value)}/></div><div><label htmlFor="client-membership-filter">Абонемент</label><select id="client-membership-filter" value={membershipFilter} onChange={event => setMembershipFilter(event.target.value)}><option value="">Все статусы</option><option value="active">Активен</option><option value="expired">Истёк</option><option value="none">Нет абонемента</option></select></div><div><label htmlFor="client-goal-filter">Цель</label><select id="client-goal-filter" value={goalFilter} onChange={event => setGoalFilter(event.target.value)}><option value="">Все цели</option><option value="weight_loss">Снижение веса</option><option value="muscle_gain">Набор мышц</option><option value="endurance">Выносливость</option><option value="maintenance">Поддержание формы</option></select></div><button className="primary-button" disabled={adminClientLoading}>{adminClientLoading ? 'Загружаем…' : 'Найти клиентов'} <span>↗</span></button></form>
-        {adminClientLoading ? <div className="empty-state">Загружаем список клиентов…</div> : !adminClients?.items.length ? <div className="crm-empty">Клиенты по выбранным условиям не найдены.</div> : <><div className="crm-table-wrap"><table className="crm-table"><thead><tr><th>Клиент</th><th>Цель / уровень</th><th>Абонемент</th><th>Последнее посещение</th></tr></thead><tbody>{adminClients.items.map(item => <tr key={item.id}><td><strong>{item.full_name}</strong><small>{item.email}</small></td><td><strong>{goalNames[item.goal] ?? item.goal}</strong><small>{levelNames[item.level] ?? item.level} · {item.days_per_week} дн. в неделю</small></td><td>{item.membership ? <><span className={`status-chip ${item.membership.status === 'active' ? 'status-active' : 'status-inactive'}`}>{item.membership.status === 'active' ? 'Активен' : 'Истёк'}</span><small>{item.membership.name} · до {item.membership.end_date}</small></> : <span className="client-no-membership">Нет абонемента</span>}</td><td>{item.last_visit ? <><strong>{new Date(item.last_visit.visited_at).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short', year: 'numeric' })}</strong><small>{item.last_visit.duration_minutes} минут</small></> : <span className="client-no-membership">Посещений пока нет</span>}</td></tr>)}</tbody></table></div><div className="crm-pagination"><span>Показаны {adminClients.offset + 1}–{Math.min(adminClients.offset + adminClients.items.length, adminClients.total)} из {adminClients.total}</span><div><button className="secondary-button" onClick={() => changeClientPage(Math.max(0, adminClients.offset - adminClients.limit))} disabled={adminClients.offset === 0 || adminClientLoading}>Назад</button><button className="secondary-button" onClick={() => changeClientPage(adminClients.offset + adminClients.limit)} disabled={adminClients.offset + adminClients.limit >= adminClients.total || adminClientLoading}>Дальше</button></div></div></>}
+        {adminClientLoading ? <div className="empty-state">Загружаем список клиентов…</div> : !adminClients?.items.length ? <div className="crm-empty">Клиенты по выбранным условиям не найдены.</div> : <><div className="crm-table-wrap"><table className="crm-table"><thead><tr><th>Клиент</th><th>Цель / уровень</th><th>Абонемент</th><th>Последнее посещение</th><th>Действия</th></tr></thead><tbody>{adminClients.items.map(item => <tr key={item.id}><td><strong>{item.full_name}</strong><small>{item.email}</small></td><td><strong>{goalNames[item.goal] ?? item.goal}</strong><small>{levelNames[item.level] ?? item.level} · {item.days_per_week} дн. в неделю</small></td><td>{item.membership ? <><span className={`status-chip ${item.membership.status === 'active' ? 'status-active' : 'status-inactive'}`}>{item.membership.status === 'active' ? 'Активен' : 'Истёк'}</span><small>{item.membership.name} · до {item.membership.end_date}</small></> : <span className="client-no-membership">Нет абонемента</span>}</td><td>{item.last_visit ? <><strong>{new Date(item.last_visit.visited_at).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short', year: 'numeric' })}</strong><small>{item.last_visit.duration_minutes} минут</small></> : <span className="client-no-membership">Посещений пока нет</span>}</td><td><div className="client-row-actions"><button type="button" className="secondary-button" onClick={() => startEditClient(item)}>Изменить</button><button type="button" className="danger-button" onClick={() => void deleteAdminClient(item)} disabled={busy}>Удалить</button></div></td></tr>)}</tbody></table></div><div className="crm-pagination"><span>Показаны {adminClients.offset + 1}–{Math.min(adminClients.offset + adminClients.items.length, adminClients.total)} из {adminClients.total}</span><div><button className="secondary-button" onClick={() => changeClientPage(Math.max(0, adminClients.offset - adminClients.limit))} disabled={adminClients.offset === 0 || adminClientLoading}>Назад</button><button className="secondary-button" onClick={() => changeClientPage(adminClients.offset + adminClients.limit)} disabled={adminClients.offset + adminClients.limit >= adminClients.total || adminClientLoading}>Дальше</button></div></div></>}
       </section>}
     </> : <>
       {activeSection === 'overview' && <>
@@ -434,9 +740,13 @@ export default function App() {
       {editingProfile && <section className="profile-editor"><div className="section-heading compact"><div><span className="eyebrow">ВАШИ ДАННЫЕ</span><h2>Настроить профиль.</h2></div><button type="button" className="secondary-button" onClick={() => setEditingProfile(false)}>Закрыть</button></div><form className="profile-form" onSubmit={saveProfile}><div><label htmlFor="profile-height">Рост, см</label><input id="profile-height" type="number" min={120} max={230} step={1} value={profileForm.height_cm} onChange={e => setProfileForm({ ...profileForm, height_cm: e.target.value })} required /></div><div><label htmlFor="profile-weight">Вес, кг</label><input id="profile-weight" type="number" min={20.01} max={400} step="0.1" value={profileForm.weight_kg} onChange={e => setProfileForm({ ...profileForm, weight_kg: e.target.value })} placeholder="Не указан" /></div><div><label htmlFor="profile-goal">Цель</label><select id="profile-goal" value={profileForm.goal} onChange={e => setProfileForm({ ...profileForm, goal: e.target.value })}><option value="weight_loss">Снижение веса</option><option value="muscle_gain">Набор мышц</option><option value="endurance">Выносливость</option><option value="maintenance">Поддержание формы</option></select></div><div><label htmlFor="profile-level">Уровень</label><select id="profile-level" value={profileForm.level} onChange={e => setProfileForm({ ...profileForm, level: e.target.value })}><option value="beginner">Начинающий</option><option value="intermediate">Средний</option><option value="advanced">Продвинутый</option></select></div><div><label htmlFor="profile-days">Тренировок в неделю</label><input id="profile-days" type="number" min={1} max={7} step={1} value={profileForm.days_per_week} onChange={e => setProfileForm({ ...profileForm, days_per_week: e.target.value })} required /></div><div className="profile-form-actions"><button className="primary-button" disabled={busy}>{busy ? 'Сохраняем…' : 'Сохранить профиль'} <span>↗</span></button></div></form></section>}
       <section className="client-memberships" id="membership-types"><div className="section-heading"><div><span className="eyebrow">ДЛЯ ТВОИХ ЦЕЛЕЙ</span><h2>Абонементы зала.</h2></div><span className="section-count">{membershipTypes.length} ДОСТУПНО</span></div>{activeMembership && <div className="active-membership-banner"><span className="membership-card-icon">✓</span><div><strong>У вас уже есть активный абонемент{activeMembershipType ? ` «${activeMembershipType.name}»` : ''}</strong><small>Действует до {activeMembership.end_date}</small></div><span className="status-chip status-active">Активен</span></div>}{membershipTypes.length === 0 ? <div className="empty-state">Сейчас нет доступных типов абонементов.</div> : <div className="client-membership-grid">{membershipTypes.map(item => <article className="client-membership-card" key={item.id}><span className="membership-card-icon">✳</span><span className="eyebrow">GYM MEMBERSHIP · {item.duration_days} ДНЕЙ</span><h3>{item.name}</h3><div className="client-price">{item.price.toLocaleString('ru-RU')} <small>сом</small></div><p>Доступ в зал на {item.duration_days} дней.</p><button className="purchase-button" disabled={Boolean(activeMembership) || purchasingId !== null} onClick={() => purchaseMembership(item)}>{purchasingId === item.id ? 'Оформляем…' : activeMembership ? 'Уже есть абонемент' : 'Оформить абонемент'} <span>↗</span></button></article>)}</div>}</section>
       </>}
+      {activeSection === 'checkin' && <section className="client-checkin-page">
+        <div className="section-heading"><div><span className="eyebrow">ПОСЕЩЕНИЕ ЗАЛА</span><h2>Отметь приход.</h2></div></div>
+        <section className="client-checkin-card"><div><span className="eyebrow">QR-СКАНЕР</span><h3>Наведите камеру на код у входа.</h3><p>После сканирования GymAI проверит ваш абонемент и добавит визит в журнал.</p><small>Для отметки нужен действующий абонемент. Посещение можно отметить один раз в день.</small></div>{scannerActive ? <div className="checkin-camera"><video ref={scannerVideo} autoPlay muted playsInline/><button className="secondary-button" onClick={stopCheckinScanner}>Остановить камеру</button></div> : <button className="primary-button scanner-start" onClick={() => void startCheckinScanner()}>Включить камеру <span>↗</span></button>}{scannerError && <div className="notice" role="alert">{scannerError}</div>}{scannerStatus && <div className={scannerError ? 'notice' : 'success-notice'} role="status">{scannerStatus}</div>}</section>
+      </section>}
       {activeSection === 'workouts' && <section className="workout-page">
         <div className="section-heading"><div><span className="eyebrow">ВАШ ПЛАН</span><h2>Тренировки и питание.</h2></div>{program && <button className="secondary-button" onClick={() => createProgram(true)} disabled={programLoading}>Пересчитать план</button>}</div>
-        {programError && <div className="notice" role="alert">{programError}</div>}
+        {programError && <div className="notice" role="alert">{programError}{programError.includes('актуальный замер веса') && <button type="button" className="secondary-button program-weight-link" onClick={() => void openProgress()}>Перейти к замерам веса ↗</button>}</div>}
         {programLoading ? <div className="empty-state">Загружаем вашу программу…</div> : program ? <>
           <div className="program-summary"><div><span className="eyebrow">ПЕРСОНАЛЬНАЯ ПРОГРАММА · ВЕРСИЯ {program.version}</span><h3>{program.name}</h3><p>План подобран под вашу цель, уровень и доступные тренировочные дни.</p></div><span className="program-days">{program.workout_days.length}<small>тренировок<br/>в неделю</small></span></div>
           <div className="workout-days">{program.workout_days.slice().sort((a, b) => a.day_of_week - b.day_of_week).map((day, index) => <article className="workout-day" key={day.id}><div className="workout-day-head"><span className="day-number">{String(index + 1).padStart(2, '0')}</span><div><span className="eyebrow">ТРЕНИРОВОЧНЫЙ ДЕНЬ</span><h3>{day.title}</h3></div><span className="day-weekday">ДЕНЬ {day.day_of_week}</span></div><div className="exercise-list">{day.workout_items.map(item => <div className="exercise-row" key={item.id}><span className="exercise-icon">↗</span><div className="exercise-name"><strong>{item.exercise.name}</strong><small>{item.exercise.muscle_group} · {item.exercise.description}</small></div><span className="exercise-dose">{item.sets} × {item.repetitions}<small>отдых {item.rest_seconds} сек.</small></span></div>)}</div></article>)}</div>
@@ -453,9 +763,36 @@ export default function App() {
             <form className="metric-form" onSubmit={saveBodyMetric}><label htmlFor="metric-date">Дата замера</label><input id="metric-date" type="date" max={new Date().toISOString().slice(0, 10)} value={metricDate} onChange={event => setMetricDate(event.target.value)} required/><label htmlFor="metric-weight">Вес, кг</label><input id="metric-weight" type="number" min="20.1" max="400" step="0.1" placeholder="Например, 68.5" value={metricWeight} onChange={event => setMetricWeight(event.target.value)} required/><button className="primary-button" disabled={busy}>{busy ? 'Сохраняем…' : 'Добавить замер'} <span>↗</span></button></form>
           </section><section className="progress-panel"><div className="section-heading compact"><div><span className="eyebrow">НЕДЕЛЬНЫЙ ПЛАН</span><h3>Задачи.</h3></div><span className="section-count">{weeklyTasks.filter(task => task.is_completed || task.completed).length} / {weeklyTasks.length}</span></div>
             {weeklyTasks.length === 0 ? <div className="weight-empty">На эту неделю задач пока нет.</div> : <div className="task-list">{weeklyTasks.map(task => <article className={`task-item ${(task.is_completed || task.completed) ? 'task-done' : ''}`} key={task.id}><span className="task-check">{(task.is_completed || task.completed) ? '✓' : '·'}</span><div><strong>{task.title}</strong><p>{task.description}</p></div>{!(task.is_completed || task.completed) && <button className="task-complete" onClick={() => completeTask(task.id)} aria-label={`Отметить выполненной: ${task.title}`}>Готово</button>}</article>)}</div>}
+            <div className="personal-task-block">
+              <div className="personal-task-heading"><div><span className="eyebrow">ЛИЧНЫЙ ТРЕКЕР</span><h4>Мои задачи</h4></div><span className="section-count">{personalTasks.filter(task => task.is_completed).length} / {personalTasks.length}</span></div>
+              <form className="personal-task-form" onSubmit={savePersonalTask}>
+                <label>Название<input value={personalTaskTitle} onChange={event => setPersonalTaskTitle(event.target.value)} minLength={2} maxLength={160} placeholder="Например, записаться к тренеру" required /></label>
+                <label>Описание<textarea value={personalTaskDescription} onChange={event => setPersonalTaskDescription(event.target.value)} maxLength={2000} rows={2} placeholder="Дополнительные заметки (необязательно)" /></label>
+                <div className="personal-task-form-row"><label>Срок<input type="date" value={personalTaskDueDate} onChange={event => setPersonalTaskDueDate(event.target.value)} /></label><label>Приоритет<select value={personalTaskPriority} onChange={event => setPersonalTaskPriority(event.target.value as 'low' | 'normal' | 'high')}><option value="low">Низкий</option><option value="normal">Обычный</option><option value="high">Высокий</option></select></label></div>
+                <div className="personal-task-form-actions"><button className="primary-button" disabled={busy}>{busy ? 'Сохраняем…' : editingPersonalTaskId ? 'Сохранить задачу' : 'Добавить задачу'} <span>＋</span></button>{editingPersonalTaskId && <button type="button" className="secondary-button" onClick={resetPersonalTaskForm}>Отмена</button>}</div>
+              </form>
+              {personalTasks.length === 0 ? <div className="weight-empty">Добавь сюда личные дела и цели, которые хочешь отслеживать.</div> : <div className="personal-task-list">{personalTasks.map(task => <article className={'personal-task-item ' + (task.is_completed ? 'personal-task-done' : '')} key={task.id}>
+                <button type="button" className="personal-task-check" aria-label={task.is_completed ? 'Снять отметку' : 'Отметить выполненной'} onClick={() => void togglePersonalTask(task)}>{task.is_completed ? '✓' : ''}</button>
+                <div className="personal-task-content"><strong>{task.title}</strong>{task.description && <p>{task.description}</p>}<div className="personal-task-meta">{task.due_date && <span>Срок: {new Date(`${task.due_date}T00:00:00`).toLocaleDateString('ru-RU')}</span>}<span className={'priority-' + task.priority}>{task.priority === 'high' ? 'Высокий приоритет' : task.priority === 'low' ? 'Низкий приоритет' : 'Обычный приоритет'}</span></div></div>
+                <div className="personal-task-actions"><button type="button" onClick={() => editPersonalTask(task)}>Изменить</button><button type="button" onClick={() => void deletePersonalTask(task)}>Удалить</button></div>
+              </article>)}</div>}
+            </div>
           </section></div>
         </>}
       </section>}
     </>}
-    <footer className="dashboard-footer"><span>GYMAI <span className="footer-dot">✳</span> ДВИГАЙСЯ В СВОЁМ ТЕМПЕ</span><span>МЕНЬШЕ ШУМА. БОЛЬШЕ ДВИЖЕНИЯ.</span></footer></main></div>
+          {activeSection === 'account' && <section className="account-page">
+        <div className="section-heading"><div><span className="eyebrow">ЛИЧНЫЙ КАБИНЕТ</span><h2>Настройки аккаунта.</h2></div></div>
+        <form className="account-card" onSubmit={saveAccount}>
+          <div className="account-photo-row"><div className="account-photo">{accountAvatar ? <img src={accountAvatar} alt="Фото профиля" /> : <span>{accountName?.[0] ?? 'G'}</span>}</div><div><strong>Фото профиля</strong><p>Изображение автоматически уменьшается перед сохранением.</p><label className="secondary-button account-upload">Выбрать фото<input type="file" accept="image/jpeg,image/png,image/webp" onChange={event => void selectAccountPhoto(event.target.files?.[0])} /></label>{accountAvatar && <button type="button" className="text-button" onClick={() => setAccountAvatar(null)}>Удалить фото</button>}</div></div>
+          <label htmlFor="account-name">Имя</label><input id="account-name" value={accountName} onChange={event => setAccountName(event.target.value)} minLength={2} maxLength={200} required />
+          <label htmlFor="account-email">Электронная почта</label><input id="account-email" type="email" value={user?.email ?? ''} readOnly />
+          <h3>Сменить пароль</h3><p className="account-hint">Оставьте поля пустыми, если не хотите менять пароль.</p>
+          <label htmlFor="account-current-password">Текущий пароль</label><input id="account-current-password" type="password" autoComplete="current-password" minLength={8} value={accountCurrentPassword} onChange={event => setAccountCurrentPassword(event.target.value)} />
+          <label htmlFor="account-new-password">Новый пароль</label><input id="account-new-password" type="password" autoComplete="new-password" minLength={8} maxLength={128} value={accountNewPassword} onChange={event => setAccountNewPassword(event.target.value)} />
+          <button className="primary-button" disabled={busy}>{busy ? 'Сохраняем…' : 'Сохранить настройки'} <span>↗</span></button>
+        </form>
+        <section className="account-logout"><div><strong>Выход из аккаунта</strong><p>Потребуется снова войти с электронной почтой и паролем.</p></div><button type="button" className="danger-button" onClick={confirmSignOut}>Выйти</button></section>
+      </section>}
+<footer className="dashboard-footer"><span>GYMAI <span className="footer-dot">✳</span> ДВИГАЙСЯ В СВОЁМ ТЕМПЕ</span><span>МЕНЬШЕ ШУМА. БОЛЬШЕ ДВИЖЕНИЯ.</span></footer></main></div>
 }

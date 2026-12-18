@@ -43,6 +43,12 @@ def create_tables() -> None:
 def _migrate_legacy_sqlite() -> None:
     """Add API-08 fields to local databases created before these models existed."""
     with engine.begin() as connection:
+        user_columns = {column["name"] for column in inspect(connection).get_columns("users")}
+        if "display_name" not in user_columns:
+            connection.exec_driver_sql("ALTER TABLE users ADD COLUMN display_name VARCHAR(200) NOT NULL DEFAULT ''")
+        if "avatar_data" not in user_columns:
+            connection.exec_driver_sql("ALTER TABLE users ADD COLUMN avatar_data TEXT")
+
         membership_type_columns = {column["name"] for column in inspect(connection).get_columns("membership_types")}
         if "is_active" not in membership_type_columns:
             connection.exec_driver_sql("ALTER TABLE membership_types ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT 1")
