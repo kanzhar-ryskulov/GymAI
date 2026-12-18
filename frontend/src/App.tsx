@@ -3,6 +3,7 @@ import { QRCodeSVG } from 'qrcode.react'
 import type { IScannerControls } from '@zxing/browser'
 
 type User = { id: number; email: string; role: string; registered_at: string; full_name: string; avatar_data: string | null }
+type AppSection = 'overview' | 'workouts' | 'progress' | 'checkin' | 'clients' | 'dashboard' | 'visits' | 'ml' | 'forecast' | 'account'
 type Client = { id: number; full_name: string; goal: string; level: string; days_per_week: number; height_cm: number; weight_kg: number | null }
 type MembershipType = { id: number; name: string; duration_days: number; price: number; is_active: boolean }
 type Membership = { id: number; membership_type_id: number; start_date: string; end_date: string; status: string; renewed: boolean }
@@ -33,8 +34,16 @@ function extractCheckinCode(value: string): string | null {
   catch { return /^\d{4}-\d{2}-\d{2}\.[\w-]+$/.test(value) ? value : null }
 }
 
+
+function readSectionFromHash(): AppSection {
+  const section = window.location.hash.slice(1)
+  const sections: AppSection[] = ['overview', 'workouts', 'progress', 'checkin', 'clients', 'dashboard', 'visits', 'ml', 'forecast', 'account']
+  return sections.includes(section as AppSection) ? section as AppSection : 'overview'
+}
+
 function localDateKey(value: Date): string {
   return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`
+
 }
 
 async function api<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
@@ -94,7 +103,7 @@ export default function App() {
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [busy, setBusy] = useState(false)
-  const [activeSection, setActiveSection] = useState<'overview' | 'workouts' | 'progress' | 'checkin' | 'clients' | 'dashboard' | 'visits' | 'ml' | 'forecast' | 'account'>('overview')
+  const [activeSection, setActiveSection] = useState<AppSection>(() => readSectionFromHash())
   const [accountName, setAccountName] = useState('')
   const [accountCurrentPassword, setAccountCurrentPassword] = useState('')
   const [accountNewPassword, setAccountNewPassword] = useState('')
@@ -141,6 +150,7 @@ export default function App() {
   const [scannerError, setScannerError] = useState('')
   const [scannerStatus, setScannerStatus] = useState('')
   const scannerVideo = useRef<HTMLVideoElement>(null)
+  const restoredSectionToken = useRef('')
   const [visitClientId, setVisitClientId] = useState('')
   const [visitFilterClientId, setVisitFilterClientId] = useState('')
   const [visitDuration, setVisitDuration] = useState('60')
@@ -161,6 +171,19 @@ export default function App() {
   const [forecastError, setForecastError] = useState('')
   const [forecastHorizon, setForecastHorizon] = useState<30 | 90 | 365>(90)
   const [forecastMetric, setForecastMetric] = useState<'visits' | 'revenue'>('visits')
+
+  useEffect(() => {
+    function syncSectionFromHash() {
+      setActiveSection(readSectionFromHash())
+    }
+    window.addEventListener('hashchange', syncSectionFromHash)
+    return () => window.removeEventListener('hashchange', syncSectionFromHash)
+  }, [])
+
+  useEffect(() => {
+    const sectionHash = `#${activeSection}`
+    if (window.location.hash !== sectionHash) window.location.hash = sectionHash
+  }, [activeSection])
 
   async function loadMembershipTypes(accessToken = token) {
     const types = await api<MembershipType[]>('/membership-types', accessToken)
@@ -351,6 +374,7 @@ export default function App() {
 
   function signOut() {
     localStorage.removeItem('gymai_token'); setToken(''); setUser(null); setClient(null)
+    restoredSectionToken.current = ''
     setMembershipTypes([]); setEditingId(null); setForm(emptyForm); setProfileForm(emptyProfileForm)
     setProgram(null); setActiveSection('overview'); setProgramError(''); setProgress(null); setWeeklyTasks([]); setPersonalTasks([])
     setMyMemberships([]); setPurchasingId(null); setEditingProfile(false); setError(''); setSuccess('')
@@ -694,6 +718,25 @@ async function adaptProgram(nextLevel: string) {
     catch (reason) { setForecastError(reason instanceof Error ? reason.message : 'Не удалось загрузить прогноз.') }
     finally { setForecastLoading(false) }
   }
+
+  useEffect(() => {
+    if (!token || !user || restoredSectionToken.current === token) return
+    restoredSectionToken.current = token
+    if (user.role === 'admin') {
+      if (['workouts', 'progress', 'checkin'].includes(activeSection)) {
+        setActiveSection('overview')
+        return
+      }
+      if (activeSection === 'dashboard') void openAdminDashboard()
+      else if (activeSection === 'clients') void openAdminClients()
+      else if (activeSection === 'visits') void openAdminVisits()
+      else if (activeSection === 'ml') void openMlAnalytics()
+      else if (activeSection === 'forecast') void openForecast()
+    } else if (['clients', 'dashboard', 'visits', 'ml', 'forecast'].includes(activeSection)) {
+      setActiveSection('overview')
+    } else if (activeSection === 'workouts') void openWorkouts()
+    else if (activeSection === 'progress') void openProgress()
+  }, [token, user])
 
   async function exportChurnRisk() {
     setChurnError('')
