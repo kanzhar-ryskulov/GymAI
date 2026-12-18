@@ -43,6 +43,30 @@ def create_tables() -> None:
 def _migrate_legacy_sqlite() -> None:
     """Add API-08 fields to local databases created before these models existed."""
     with engine.begin() as connection:
+        table_names = set(inspect(connection).get_table_names())
+        if "workout_completions" in table_names:
+            completion_columns = {
+                column["name"] for column in inspect(connection).get_columns("workout_completions")
+            }
+            if "completed_on" not in completion_columns:
+                connection.exec_driver_sql("ALTER TABLE workout_completions ADD COLUMN completed_on DATE")
+            if "logged_at" not in completion_columns:
+                connection.exec_driver_sql("ALTER TABLE workout_completions ADD COLUMN logged_at DATETIME")
+            if "completed_at" in completion_columns:
+                connection.exec_driver_sql(
+                    "UPDATE workout_completions SET completed_on = date(completed_at) WHERE completed_on IS NULL"
+                )
+                connection.exec_driver_sql(
+                    "UPDATE workout_completions SET logged_at = completed_at WHERE logged_at IS NULL"
+                )
+            else:
+                connection.exec_driver_sql(
+                    "UPDATE workout_completions SET completed_on = date('now') WHERE completed_on IS NULL"
+                )
+                connection.exec_driver_sql(
+                    "UPDATE workout_completions SET logged_at = CURRENT_TIMESTAMP WHERE logged_at IS NULL"
+                )
+
         user_columns = {column["name"] for column in inspect(connection).get_columns("users")}
         if "display_name" not in user_columns:
             connection.exec_driver_sql("ALTER TABLE users ADD COLUMN display_name VARCHAR(200) NOT NULL DEFAULT ''")

@@ -1,6 +1,6 @@
 from datetime import date, datetime
 
-from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Boolean, CheckConstraint, Date, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship, synonym
 
 from app.database import Base
@@ -202,3 +202,26 @@ class WorkoutItem(Base):
     rest_seconds: Mapped[int] = mapped_column(Integer, default=60)
     workout_day: Mapped[WorkoutDay] = relationship(back_populates="workout_items")
     exercise: Mapped[Exercise] = relationship()
+
+
+class WorkoutCompletion(Base):
+    __tablename__ = "workout_completions"
+    __table_args__ = (UniqueConstraint("client_id", "workout_day_id", "completed_on", name="uq_workout_completion_day"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id", ondelete="CASCADE"), index=True)
+    program_id: Mapped[int] = mapped_column(ForeignKey("programs.id", ondelete="CASCADE"), index=True)
+    workout_day_id: Mapped[int] = mapped_column(ForeignKey("workout_days.id", ondelete="CASCADE"), index=True)
+    # Keep populating the original NOT NULL column in existing SQLite databases.
+    completed_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+    completed_on: Mapped[date] = mapped_column(Date, index=True)
+    logged_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+
+
+class ClientTrainingSchedule(Base):
+    __tablename__ = "client_training_schedules"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id", ondelete="CASCADE"), unique=True, index=True)
+    weekdays: Mapped[list[int]] = mapped_column(JSON, default=list)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, onupdate=datetime.now)
