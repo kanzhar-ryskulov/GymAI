@@ -212,6 +212,8 @@ class WorkoutCompletion(Base):
     client_id: Mapped[int] = mapped_column(ForeignKey("clients.id", ondelete="CASCADE"), index=True)
     program_id: Mapped[int] = mapped_column(ForeignKey("programs.id", ondelete="CASCADE"), index=True)
     workout_day_id: Mapped[int] = mapped_column(ForeignKey("workout_days.id", ondelete="CASCADE"), index=True)
+    # Keep populating the original NOT NULL column in existing SQLite databases.
+    completed_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
     completed_on: Mapped[date] = mapped_column(Date, index=True)
     logged_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
 
