@@ -1,0 +1,23 @@
+services:
+  backend:
+    build:
+      context: ./backend
+    environment:
+      GYMAI_DATABASE_URL: sqlite:////data/gym_ai.sqlite3
+    ports:
+      - "8000:8000"
+    volumes:
+      - gymai-data:/data
+
+  frontend:
+    build:
+      context: ./frontend
+    environment:
+      VITE_API_PROXY_TARGET: http://backend:8000
+    depends_on:
+      - backend
+    ports:
+      - "5173:5173"
+
+volumes:
+  gymai-data:
