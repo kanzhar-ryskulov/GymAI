@@ -22,6 +22,7 @@ from app.routers.tasks import client_router as client_tasks_router
 from app.routers.visits import router as visits_router
 from app.routers.visits import client_router as client_visits_router
 from app.routers.visits import admin_router as admin_visits_router
+from app.routers.workout_tracking import router as workout_tracking_router
 
 
 @asynccontextmanager
@@ -46,6 +47,7 @@ app.include_router(visits_router)
 app.include_router(admin_visits_router)
 app.include_router(tasks_router)
 app.include_router(client_tasks_router)
+app.include_router(workout_tracking_router)
 app.include_router(body_metrics_router)
 app.include_router(client_body_metrics_router)
 app.include_router(client_visits_router)

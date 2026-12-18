@@ -14,6 +14,8 @@ type WorkoutProgram = {
   workout_days: { id: number; day_of_week: number; title: string; workout_items: { id: number; sets: number; repetitions: number; rest_seconds: number; exercise: { id: number; name: string; muscle_group: string; difficulty: string; description: string } }[] }[]
   meal_plans: { id: number; calories: number; protein_grams: number; fat_grams: number; carbs_grams: number; menu_example: string }[]
 }
+type WorkoutCompletion = { id: number; client_id: number; program_id: number; workout_day_id: number; completed_on: string; logged_at: string }
+type TrainingSchedule = { weekdays: number[] }
 type ProgressData = { weight_history: { id: number; measured_at: string; weight_kg: number; body_fat_percent: number | null }[]; completed_tasks: number; total_tasks: number; task_completion_percent: number; visits_count: number; visits_this_week: number }
 type WeeklyTask = { id: number; title: string; description: string; is_completed: boolean; completed: boolean; week_start: string }
 type PersonalTask = { id: number; title: string; description: string; due_date: string | null; priority: 'low' | 'normal' | 'high'; is_completed: boolean; created_at: string; completed_at: string | null }
@@ -36,6 +38,10 @@ function readSectionFromHash(): AppSection {
   const section = window.location.hash.slice(1)
   const sections: AppSection[] = ['overview', 'workouts', 'progress', 'checkin', 'clients', 'dashboard', 'visits', 'ml', 'forecast', 'account']
   return sections.includes(section as AppSection) ? section as AppSection : 'overview'
+}
+
+function localDateKey(value: Date): string {
+  return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`
 }
 
 async function api<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
@@ -67,6 +73,12 @@ async function api<T>(path: string, token: string, init: RequestInit = {}): Prom
 
 const goalNames: Record<string, string> = { weight_loss: 'Снижение веса', muscle_gain: 'Набор мышц', endurance: 'Выносливость', maintenance: 'Поддержание формы' }
 const levelNames: Record<string, string> = { beginner: 'Начинающий', intermediate: 'Средний', advanced: 'Продвинутый' }
+const exampleMeals = [
+  { time: '08:00', title: 'Завтрак', name: 'Овсяная миска с бананом', ingredients: [['Овсяные хлопья', 60], ['Греческий йогурт', 150], ['Банан', 100], ['Миндаль', 10]] },
+  { time: '13:00', title: 'Обед', name: 'Курица с гречкой и овощами', ingredients: [['Куриное филе', 150], ['Гречка (сухая)', 70], ['Овощи', 150], ['Оливковое масло', 5]] },
+  { time: '16:30', title: 'Перекус', name: 'Творог с ягодами', ingredients: [['Творог 5%', 150], ['Ягоды', 100], ['Мёд', 5]] },
+  { time: '19:30', title: 'Ужин', name: 'Лосось с картофелем и салатом', ingredients: [['Филе лосося', 130], ['Картофель', 180], ['Листья салата', 80], ['Огурец', 80]] },
+] as const
 const emptyForm: MembershipTypeForm = { name: '', duration_days: 30, price: 5000, is_active: true }
 const emptyProfileForm: ProfileForm = { height_cm: '', weight_kg: '', goal: 'maintenance', level: 'beginner', days_per_week: '3' }
 const emptyAdminClientForm: AdminClientForm = { email: '', password: '', full_name: '', birth_date: '2000-01-01', gender: 'other', height_cm: '170', goal: 'maintenance', level: 'beginner', days_per_week: '3' }
@@ -90,6 +102,8 @@ export default function App() {
   const [success, setSuccess] = useState('')
   const [busy, setBusy] = useState(false)
   const [activeSection, setActiveSection] = useState<AppSection>(() => readSectionFromHash())
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const [accountEditorOpen, setAccountEditorOpen] = useState(false)
   const [accountName, setAccountName] = useState('')
   const [accountCurrentPassword, setAccountCurrentPassword] = useState('')
   const [accountNewPassword, setAccountNewPassword] = useState('')
@@ -97,6 +111,12 @@ export default function App() {
   const [program, setProgram] = useState<WorkoutProgram | null>(null)
   const [programLoading, setProgramLoading] = useState(false)
   const [programError, setProgramError] = useState('')
+  const [workoutCompletions, setWorkoutCompletions] = useState<WorkoutCompletion[]>([])
+  const [workoutSavingDayId, setWorkoutSavingDayId] = useState<number | null>(null)
+  const [trainingWeekdays, setTrainingWeekdays] = useState<number[]>([])
+  const [savedTrainingWeekdays, setSavedTrainingWeekdays] = useState<number[]>([])
+  const [selectedTrainingWeekday, setSelectedTrainingWeekday] = useState<number | null>(null)
+  const [trainingScheduleSaving, setTrainingScheduleSaving] = useState(false)
   const [progress, setProgress] = useState<ProgressData | null>(null)
   const [weeklyTasks, setWeeklyTasks] = useState<WeeklyTask[]>([])
   const [personalTasks, setPersonalTasks] = useState<PersonalTask[]>([])
@@ -360,6 +380,25 @@ export default function App() {
     setMyMemberships([]); setPurchasingId(null); setEditingProfile(false); setError(''); setSuccess('')
   }
 
+  useEffect(() => {
+    if (!token || !user || restoredSectionToken.current === token) return
+    restoredSectionToken.current = token
+    if (user.role === 'admin') {
+      if (['workouts', 'progress', 'checkin'].includes(activeSection)) {
+        setActiveSection('overview')
+        return
+      }
+      if (activeSection === 'dashboard') void openAdminDashboard()
+      else if (activeSection === 'clients') void openAdminClients()
+      else if (activeSection === 'visits') void openAdminVisits()
+      else if (activeSection === 'ml') void openMlAnalytics()
+      else if (activeSection === 'forecast') void openForecast()
+    } else if (['clients', 'dashboard', 'visits', 'ml', 'forecast'].includes(activeSection)) {
+      setActiveSection('overview')
+    } else if (activeSection === 'workouts') void openWorkouts()
+    else if (activeSection === 'progress') void openProgress()
+  }, [token, user])
+
   function confirmSignOut() {
     if (window.confirm('Выйти из аккаунта?')) signOut()
   }
@@ -469,10 +508,74 @@ export default function App() {
   async function openWorkouts() {
     setActiveSection('workouts'); setProgramError('')
     if (!program && !programLoading) await loadProgram()
+    await Promise.all([loadWorkoutCompletions(), loadTrainingSchedule()])
     if (!progress && !progressLoading) await loadProgress()
   }
 
-  async function adaptProgram(nextLevel: string) {
+  async function loadTrainingSchedule() {
+    try {
+      const schedule = await api<TrainingSchedule>('/client/training-schedule', token)
+      setTrainingWeekdays(schedule.weekdays)
+      setSavedTrainingWeekdays(schedule.weekdays)
+      const todayWeekday = ((new Date().getDay() + 6) % 7) + 1
+      const suggestedWeekday = schedule.weekdays.find(day => day >= todayWeekday) ?? schedule.weekdays[0] ?? null
+      setSelectedTrainingWeekday(current => current !== null && schedule.weekdays.includes(current) ? current : suggestedWeekday)
+    } catch (reason) {
+      setProgramError(reason instanceof Error ? reason.message : 'Не удалось загрузить расписание тренировок.')
+    }
+  }
+
+  function toggleScheduledWeekday(weekday: number) {
+    if (trainingWeekdays.includes(weekday)) {
+      const next = trainingWeekdays.filter(day => day !== weekday)
+      setTrainingWeekdays(next)
+      setSelectedTrainingWeekday(current => current === weekday ? next[0] ?? null : current)
+      return
+    }
+    if (client && trainingWeekdays.length >= client.days_per_week) return
+    const next = [...trainingWeekdays, weekday].sort((a, b) => a - b)
+    setTrainingWeekdays(next)
+    if (selectedTrainingWeekday === null) setSelectedTrainingWeekday(weekday)
+  }
+
+  async function saveTrainingSchedule() {
+    if (!client || trainingWeekdays.length !== client.days_per_week) return
+    setTrainingScheduleSaving(true); setProgramError('')
+    try {
+      const saved = await api<TrainingSchedule>('/client/training-schedule', token, {
+        method: 'PUT', body: JSON.stringify({ weekdays: trainingWeekdays }),
+      })
+      setTrainingWeekdays(saved.weekdays); setSavedTrainingWeekdays(saved.weekdays)
+      setSelectedTrainingWeekday(current => current !== null && saved.weekdays.includes(current) ? current : saved.weekdays[0] ?? null)
+      setSuccess('Расписание тренировок сохранено.')
+    } catch (reason) {
+      setProgramError(reason instanceof Error ? reason.message : 'Не удалось сохранить расписание тренировок.')
+    } finally { setTrainingScheduleSaving(false) }
+  }
+
+  async function loadWorkoutCompletions() {
+    try {
+      setWorkoutCompletions(await api<WorkoutCompletion[]>('/client/workout-completions', token))
+    } catch (reason) {
+      setProgramError(reason instanceof Error ? reason.message : 'Не удалось загрузить отметки тренировок.')
+    }
+  }
+
+  async function toggleWorkoutCompletion(dayId: number, completedOn: string) {
+    const completed = workoutCompletions.some(item => item.workout_day_id === dayId && item.completed_on === completedOn)
+    setWorkoutSavingDayId(dayId); setProgramError('')
+    try {
+      await api<void>(`/client/workout-days/${dayId}/completion`, token, {
+        method: 'PATCH', body: JSON.stringify({ completed: !completed, completed_on: completedOn }),
+      })
+      await loadWorkoutCompletions()
+      if (!completed) setSuccess('Тренировка отмечена. Отличная работа!')
+    } catch (reason) {
+      setProgramError(reason instanceof Error ? reason.message : 'Не удалось сохранить отметку тренировки.')
+    } finally { setWorkoutSavingDayId(null) }
+  }
+
+async function adaptProgram(nextLevel: string) {
     if (!client || !program) return
     const previousLevel = client.level
     setProgramLoading(true); setProgramError(''); setError(''); setSuccess('')
@@ -635,25 +738,6 @@ export default function App() {
     finally { setForecastLoading(false) }
   }
 
-  useEffect(() => {
-    if (!token || !user || restoredSectionToken.current === token) return
-    restoredSectionToken.current = token
-    if (user.role === 'admin') {
-      if (['workouts', 'progress', 'checkin'].includes(activeSection)) {
-        setActiveSection('overview')
-        return
-      }
-      if (activeSection === 'dashboard') void openAdminDashboard()
-      else if (activeSection === 'clients') void openAdminClients()
-      else if (activeSection === 'visits') void openAdminVisits()
-      else if (activeSection === 'ml') void openMlAnalytics()
-      else if (activeSection === 'forecast') void openForecast()
-    } else if (['clients', 'dashboard', 'visits', 'ml', 'forecast'].includes(activeSection)) {
-      setActiveSection('overview')
-    } else if (activeSection === 'workouts') void openWorkouts()
-    else if (activeSection === 'progress') void openProgress()
-  }, [token, user])
-
   async function exportChurnRisk() {
     setChurnError('')
     try {
@@ -754,7 +838,42 @@ export default function App() {
 
   const activeMembership = myMemberships.find(item => item.status === 'active' && item.end_date >= new Date().toISOString().slice(0, 10))
   const activeMembershipType = activeMembership && membershipTypes.find(item => item.id === activeMembership.membership_type_id)
-  const levelOrder = ['beginner', 'intermediate', 'advanced']
+  const today = new Date()
+  const todayKey = localDateKey(today)
+  const monday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - ((today.getDay() + 6) % 7))
+  const weekStartKey = localDateKey(monday)
+  const completionDates = workoutCompletions.map(item => item.completed_on)
+  const uniqueCompletionDates = new Set(completionDates)
+  const completedThisWeek = completionDates.filter(day => day >= weekStartKey && day <= todayKey).length
+  const completedWorkoutKeys = new Set(workoutCompletions.map(item => `${item.workout_day_id}:${item.completed_on}`))
+  const plannedWorkouts = client?.days_per_week ?? program?.workout_days.length ?? 0
+  const weeklyGoalPercent = plannedWorkouts > 0 ? Math.min(100, Math.round(completedThisWeek / plannedWorkouts * 100)) : 0
+  const workoutStreak = (() => {
+    const cursor = new Date(today.getFullYear(), today.getMonth(), today.getDate())
+    if (!uniqueCompletionDates.has(localDateKey(cursor))) cursor.setDate(cursor.getDate() - 1)
+    let streak = 0
+    while (uniqueCompletionDates.has(localDateKey(cursor))) { streak += 1; cursor.setDate(cursor.getDate() - 1) }
+    return streak
+  })()
+  const lastFourWeeks = Array.from({ length: 4 }, (_, index) => {
+    const start = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() - (3 - index) * 7)
+    const startKey = localDateKey(start)
+    const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 7)
+    const endKey = localDateKey(end)
+    return { label: `${start.getDate()}.${String(start.getMonth() + 1).padStart(2, '0')}`, count: completionDates.filter(day => day >= startKey && day < endKey).length }
+  })
+  const maxWeeklyCompletions = Math.max(1, ...lastFourWeeks.map(week => week.count), plannedWorkouts)
+  const nutritionPlan = program?.meal_plans[0]
+  const mealScale = nutritionPlan ? Math.min(1.5, Math.max(0.7, nutritionPlan.calories / 2000)) : 1
+  const weekdayLabels = ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье']
+  const orderedWorkoutDays = program?.workout_days.slice().sort((a, b) => a.day_of_week - b.day_of_week) ?? []
+  const scheduledWorkouts = trainingWeekdays.map((weekday, index) => {
+    const workoutDate = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + weekday - 1)
+    return { weekday, date: localDateKey(workoutDate), plan: orderedWorkoutDays[index] }
+  }).filter(item => item.plan)
+  const activeTrainingWeekday = selectedTrainingWeekday ?? trainingWeekdays[0] ?? null
+  const selectedWorkout = scheduledWorkouts.find(item => item.weekday === activeTrainingWeekday)
+const levelOrder = ['beginner', 'intermediate', 'advanced']
   const levelIndex = client ? levelOrder.indexOf(client.level) : -1
   const taskCompletion = progress?.task_completion_percent ?? null
   const programAdaptation = progress && progress.total_tasks > 0
@@ -768,7 +887,7 @@ export default function App() {
   if (!token) return <main className="login-shell"><section className="login-card"><div className="brand"><span className="brand-mark">G</span><span>GYM<span className="brand-ai">AI</span></span></div><p className="eyebrow">ЛИЧНЫЙ КАБИНЕТ</p><h1>{authMode === 'login' ? <>Сильнее<br />с каждым днём.</> : <>Начни свой<br />путь в GymAI.</>}</h1><p className="login-copy">{authMode === 'login' ? 'Тренировки, цели и прогресс — в одном месте.' : 'Создайте аккаунт, чтобы получить персональный план и отслеживать прогресс.'}</p><form onSubmit={authMode === 'login' ? signIn : register}><label htmlFor="email">Электронная почта</label><input id="email" type="email" autoComplete="email" placeholder="you@example.com" value={email} onChange={e => setEmail(e.target.value)} required />{authMode === 'register' && <><label htmlFor="register-name">Имя и фамилия</label><input id="register-name" autoComplete="name" minLength={2} maxLength={200} value={registerForm.full_name} onChange={e => setRegisterForm({ ...registerForm, full_name: e.target.value })} required /><div className="register-fields"><div><label htmlFor="register-birth-date">Дата рождения</label><input id="register-birth-date" type="date" max={new Date().toISOString().slice(0, 10)} value={registerForm.birth_date} onChange={e => setRegisterForm({ ...registerForm, birth_date: e.target.value })} required /></div><div><label htmlFor="register-gender">Пол</label><select id="register-gender" value={registerForm.gender} onChange={e => setRegisterForm({ ...registerForm, gender: e.target.value })}><option value="other">Не указывать</option><option value="female">Женский</option><option value="male">Мужской</option></select></div><div><label htmlFor="register-height">Рост, см</label><input id="register-height" type="number" min={120} max={230} value={registerForm.height_cm} onChange={e => setRegisterForm({ ...registerForm, height_cm: e.target.value })} required /></div><div><label htmlFor="register-goal">Цель</label><select id="register-goal" value={registerForm.goal} onChange={e => setRegisterForm({ ...registerForm, goal: e.target.value })}><option value="weight_loss">Снижение веса</option><option value="muscle_gain">Набор мышц</option><option value="endurance">Выносливость</option><option value="maintenance">Поддержание формы</option></select></div><div><label htmlFor="register-level">Уровень</label><select id="register-level" value={registerForm.level} onChange={e => setRegisterForm({ ...registerForm, level: e.target.value })}><option value="beginner">Начинающий</option><option value="intermediate">Средний</option><option value="advanced">Продвинутый</option></select></div><div><label htmlFor="register-days">Тренировок в неделю</label><input id="register-days" type="number" min={1} max={7} value={registerForm.days_per_week} onChange={e => setRegisterForm({ ...registerForm, days_per_week: e.target.value })} required /></div></div></>}<label htmlFor="password">Пароль</label><input id="password" type="password" autoComplete={authMode === 'login' ? 'current-password' : 'new-password'} minLength={authMode === 'register' ? 8 : undefined} maxLength={128} placeholder="Введите пароль" value={password} onChange={e => setPassword(e.target.value)} required />{error && <p className="error" role="alert">{error}</p>}<button className="primary-button" disabled={busy}>{busy ? (authMode === 'login' ? 'Входим…' : 'Создаём аккаунт…') : authMode === 'login' ? 'Войти в кабинет' : 'Создать аккаунт'} <span>↗</span></button></form><p className="login-foot">{authMode === 'login' ? 'Войдите с аккаунтом клиента или администратора.' : 'Уже есть аккаунт?'} <button type="button" className="auth-mode-button" onClick={() => { setAuthMode(authMode === 'login' ? 'register' : 'login'); setError('') }}>{authMode === 'login' ? 'Создать аккаунт клиента' : 'Войти'}</button></p></section><aside className="login-art"><div className="art-orbit orbit-one"/><div className="art-orbit orbit-two"/><div className="art-caption"><span className="live-dot"/> ТВОЙ ПУТЬ НАЧИНАЕТСЯ ЗДЕСЬ</div><div className="art-stat"><span>01</span><div><strong>Цель задаёт направление</strong><small>Планируй. Тренируйся. Расти.</small></div><span className="art-arrow">↗</span></div><div className="art-figure">G<span>.</span></div></aside></main>
 
   const isAdmin = user?.role === 'admin'
-  return <div className="app-shell"><aside className="sidebar"><div className="brand"><span className="brand-mark">G</span><span>GYM<span className="brand-ai">AI</span></span></div><nav className="nav-list"><p className="nav-label">МЕНЮ</p><button className={`nav-item ${activeSection === 'overview' ? 'active' : ''}`} onClick={() => setActiveSection('overview')}><span>▦</span>{isAdmin ? 'Абонементы' : 'Обзор'}</button>{isAdmin && <><button className={`nav-item ${activeSection === 'dashboard' ? 'active' : ''}`} onClick={openAdminDashboard}><span>▤</span> Аналитика</button><button className={`nav-item ${activeSection === 'clients' ? 'active' : ''}`} onClick={openAdminClients}><span>♙</span> Клиенты</button><button className={`nav-item ${activeSection === 'visits' ? 'active' : ''}`} onClick={openAdminVisits}><span>◷</span> Посещения</button><button className={`nav-item ${activeSection === 'ml' ? 'active' : ''}`} onClick={openMlAnalytics}><span>⌁</span> ML-аналитика</button><button className={`nav-item ${activeSection === 'forecast' ? 'active' : ''}`} onClick={openForecast}><span>↗</span> Прогноз</button></>}{!isAdmin && <><button className={activeSection === 'checkin' ? 'nav-item active' : 'nav-item'} onClick={() => setActiveSection('checkin')}><span>▣</span>Отметить визит</button><button className={`nav-item ${activeSection === 'workouts' ? 'active' : ''}`} onClick={openWorkouts}><span>◷</span> Тренировки</button><button className={`nav-item ${activeSection === 'progress' ? 'active' : ''}`} onClick={openProgress}><span>⌁</span> Прогресс</button></>}</nav><div className="sidebar-bottom"><div className="help-card"><span className="help-icon">✳</span><strong>{isAdmin ? 'Управляйте предложением' : 'Твой темп —'}<br />{isAdmin ? 'зала' : 'твой результат'}</strong><p>{isAdmin ? 'Создавайте и обновляйте абонементы.' : 'Регулярность важнее идеала.'}</p></div><button className="profile-mini" onClick={() => setActiveSection('account')}><span className="avatar">{accountAvatar ? <img src={accountAvatar} alt="Profile" /> : (accountName?.[0] ?? "G")}</span><span><strong>{accountName || (isAdmin ? 'Администратор' : client?.full_name ?? 'Участник GymAI')}</strong><small>Настройки аккаунта</small></span><span className="logout">↗</span></button></div></aside><main className="dashboard"><header className="topbar"><div><span className="breadcrumb">GYMAI <span>/</span> {isAdmin ? 'АДМИНИСТРИРОВАНИЕ' : 'ЛИЧНЫЙ КАБИНЕТ'}</span><h1>{isAdmin ? 'Управление абонементами' : `Добро пожаловать${client ? `, ${client.full_name.split(' ')[0]}` : ''}`} <span className="wave">✳</span></h1></div><div className="top-actions"><span className="today"><span className="live-dot"/> {isAdmin ? 'ПАНЕЛЬ АДМИНИСТРАТОРА' : 'ВАШ ПРОФИЛЬ'}</span><span className="avatar avatar-top">{accountAvatar ? <img src={accountAvatar} alt="Profile" /> : (accountName?.[0] ?? "G")}</span></div></header>
+  return <div className="app-shell"><aside className="sidebar"><div className="brand"><span className="brand-mark">G</span><span>GYM<span className="brand-ai">AI</span></span></div><button type="button" className="mobile-menu-trigger" aria-label="Открыть разделы" aria-expanded={mobileMenuOpen} onClick={() => setMobileMenuOpen(open => !open)}>⋮</button><nav className={`nav-list ${mobileMenuOpen ? 'mobile-open' : ''}`} onClick={() => setMobileMenuOpen(false)}><p className="nav-label">МЕНЮ</p><button className={`nav-item ${activeSection === 'overview' ? 'active' : ''}`} onClick={() => setActiveSection('overview')}><span>▦</span>{isAdmin ? 'Абонементы' : 'Обзор'}</button>{isAdmin && <><button className={`nav-item ${activeSection === 'dashboard' ? 'active' : ''}`} onClick={openAdminDashboard}><span>▤</span> Аналитика</button><button className={`nav-item ${activeSection === 'clients' ? 'active' : ''}`} onClick={openAdminClients}><span>♙</span> Клиенты</button><button className={`nav-item ${activeSection === 'visits' ? 'active' : ''}`} onClick={openAdminVisits}><span>◷</span> Посещения</button><button className={`nav-item ${activeSection === 'ml' ? 'active' : ''}`} onClick={openMlAnalytics}><span>⌁</span> ML-аналитика</button><button className={`nav-item ${activeSection === 'forecast' ? 'active' : ''}`} onClick={openForecast}><span>↗</span> Прогноз</button></>}{!isAdmin && <><button className={activeSection === 'checkin' ? 'nav-item active' : 'nav-item'} onClick={() => setActiveSection('checkin')}><span>▣</span>Отметить визит</button><button className={`nav-item ${activeSection === 'workouts' ? 'active' : ''}`} onClick={openWorkouts}><span>◷</span> Тренировки</button><button className={`nav-item ${activeSection === 'progress' ? 'active' : ''}`} onClick={openProgress}><span>⌁</span> Прогресс</button></>} <button type="button" className="nav-item mobile-account-nav" onClick={() => setActiveSection('account')}><span>&#9881;</span>{'\u041b\u0438\u0447\u043d\u044b\u0439 \u043a\u0430\u0431\u0438\u043d\u0435\u0442'}</button></nav><div className="sidebar-bottom"><div className="help-card"><span className="help-icon">✳</span><strong>{isAdmin ? 'Управляйте предложением' : 'Твой темп —'}<br />{isAdmin ? 'зала' : 'твой результат'}</strong><p>{isAdmin ? 'Создавайте и обновляйте абонементы.' : 'Регулярность важнее идеала.'}</p></div><button className="profile-mini" onClick={() => setActiveSection('account')}><span className="avatar">{accountAvatar ? <img src={accountAvatar} alt="Profile" /> : (accountName?.[0] ?? "G")}</span><span><strong>{accountName || (isAdmin ? 'Администратор' : client?.full_name ?? 'Участник GymAI')}</strong><small>Настройки аккаунта</small></span><span className="logout">↗</span></button></div></aside><main className="dashboard"><header className="topbar"><div><span className="breadcrumb">GYMAI <span>/</span> {isAdmin ? 'АДМИНИСТРИРОВАНИЕ' : 'ЛИЧНЫЙ КАБИНЕТ'}</span><h1>{isAdmin ? 'Управление абонементами' : `Добро пожаловать${client ? `, ${client.full_name.split(' ')[0]}` : ''}`} <span className="wave">✳</span></h1></div><div className="top-actions"><span className="today"><span className="live-dot"/> {isAdmin ? 'ПАНЕЛЬ АДМИНИСТРАТОРА' : 'ВАШ ПРОФИЛЬ'}</span><span className="avatar avatar-top">{accountAvatar ? <img src={accountAvatar} alt="Profile" /> : (accountName?.[0] ?? "G")}</span></div></header>
     {error && <div className="notice" role="alert">{error}</div>}{success && <div className="success-notice" role="status">{success}</div>}
     {isAdmin ? <>
       {activeSection === 'overview' && <>
@@ -855,9 +974,9 @@ export default function App() {
         <div className="section-heading"><div><span className="eyebrow">ВАШ ПЛАН</span><h2>Тренировки и питание.</h2></div>{program && <button className="secondary-button" onClick={() => createProgram(true)} disabled={programLoading}>Пересчитать план</button>}</div>
         {programError && <div className="notice" role="alert">{programError}{programError.includes('актуальный замер веса') && <button type="button" className="secondary-button program-weight-link" onClick={() => void openProgress()}>Перейти к замерам веса ↗</button>}</div>}
         {programLoading ? <div className="empty-state">Загружаем вашу программу…</div> : program ? <>
-          {programAdaptation && <section className="adaptation-card"><div><span className="eyebrow">АДАПТАЦИЯ ПЛАНА</span><h3>{programAdaptation.title}</h3><p>{programAdaptation.detail}</p></div><button className="primary-button" onClick={() => void adaptProgram(programAdaptation.level)} disabled={programLoading}>{programLoading ? 'Обновляем план…' : 'Применить адаптацию'} <span>↗</span></button></section>}{progress && progress.total_tasks > 0 && !programAdaptation && ((taskCompletion !== null && taskCompletion < 70 && levelIndex === 0) || (taskCompletion === 100 && levelIndex === 2)) && <p className="adaptation-note">{taskCompletion < 70 ? 'На этой неделе выполнено меньше 70% заданий, но программа уже на начальном уровне.' : 'Все задания выполнены. Программа уже на продвинутом уровне.'}</p>}<div className="program-summary"><div><span className="eyebrow">ПЕРСОНАЛЬНАЯ ПРОГРАММА · ВЕРСИЯ {program.version}</span><h3>{program.name}</h3><p>План подобран под вашу цель, уровень и доступные тренировочные дни.</p></div><span className="program-days">{program.workout_days.length}<small>тренировок<br/>в неделю</small></span></div>
-          <div className="workout-days">{program.workout_days.slice().sort((a, b) => a.day_of_week - b.day_of_week).map((day, index) => <article className="workout-day" key={day.id}><div className="workout-day-head"><span className="day-number">{String(index + 1).padStart(2, '0')}</span><div><span className="eyebrow">ТРЕНИРОВОЧНЫЙ ДЕНЬ</span><h3>{day.title}</h3></div><span className="day-weekday">ДЕНЬ {day.day_of_week}</span></div><div className="exercise-list">{day.workout_items.map(item => <div className="exercise-row" key={item.id}><span className="exercise-icon">↗</span><div className="exercise-name"><strong>{item.exercise.name}</strong><small>{item.exercise.muscle_group} · {item.exercise.description}</small></div><span className="exercise-dose">{item.sets} × {item.repetitions}<small>отдых {item.rest_seconds} сек.</small></span></div>)}</div></article>)}</div>
-          {program.meal_plans[0] && <section className="nutrition-card"><div className="section-heading compact"><div><span className="eyebrow">ПЛАН ПИТАНИЯ</span><h3>Ориентир на день.</h3></div><span className="calories-total">{program.meal_plans[0].calories}<small>ккал</small></span></div><div className="macro-grid"><div><strong>{Math.round(program.meal_plans[0].protein_grams)} г</strong><small>Белки</small></div><div><strong>{Math.round(program.meal_plans[0].fat_grams)} г</strong><small>Жиры</small></div><div><strong>{Math.round(program.meal_plans[0].carbs_grams)} г</strong><small>Углеводы</small></div></div><p className="menu-example">{program.meal_plans[0].menu_example}</p><small className="nutrition-note">Расчёт носит информационный характер и не заменяет консультацию специалиста.</small><button className="profile-edit-link" onClick={async () => { setProgramLoading(true); setProgramError(''); try { const meal = await api<WorkoutProgram['meal_plans'][number]>('/client/program/nutrition/recalculate', token, { method: 'POST' }); setProgram(current => current ? { ...current, meal_plans: [meal] } : current) } catch (reason) { setProgramError(reason instanceof Error ? reason.message : 'Не удалось обновить план питания.') } finally { setProgramLoading(false) } }}>Пересчитать питание <span>↗</span></button></section>}
+          {programAdaptation && <section className="adaptation-card"><div><span className="eyebrow">АДАПТАЦИЯ ПЛАНА</span><h3>{programAdaptation.title}</h3><p>{programAdaptation.detail}</p></div><button className="primary-button" onClick={() => void adaptProgram(programAdaptation.level)} disabled={programLoading}>{programLoading ? 'Обновляем план…' : 'Применить адаптацию'} <span>↗</span></button></section>}{progress && progress.total_tasks > 0 && !programAdaptation && ((taskCompletion !== null && taskCompletion < 70 && levelIndex === 0) || (taskCompletion === 100 && levelIndex === 2)) && <p className="adaptation-note">{taskCompletion < 70 ? 'На этой неделе выполнено меньше 70% заданий, но программа уже на начальном уровне.' : 'Все задания выполнены. Программа уже на продвинутом уровне.'}</p>}          <div className="program-summary"><div><span className="eyebrow">ПЕРСОНАЛЬНАЯ ПРОГРАММА · ВЕРСИЯ {program.version}</span><h3>{program.name}</h3><p>План подобран под вашу цель, уровень и доступные тренировочные дни.</p></div><span className="program-days">{program.workout_days.length}<small>тренировок<br/>в неделю</small></span></div>
+          <section className="training-schedule-card"><div className="training-schedule-heading"><div><span className="eyebrow">ТВОЁ РАСПИСАНИЕ</span><h3>Выбери дни тренировок.</h3><p>Отметь ровно {client?.days_per_week ?? 0} дней в неделю. Для каждого дня будет отдельная отметка.</p></div><span className="schedule-selected-count">{trainingWeekdays.length} / {client?.days_per_week ?? 0}</span></div><div className="training-weekday-grid">{weekdayLabels.map((label, index) => { const weekday = index + 1; const chosen = trainingWeekdays.includes(weekday); return <button type="button" key={weekday} className={`training-weekday-choice ${chosen ? 'chosen' : ''}`} onClick={() => toggleScheduledWeekday(weekday)} disabled={!chosen && trainingWeekdays.length >= (client?.days_per_week ?? 0)} aria-pressed={chosen}><span>{label.slice(0, 2)}</span><small>{label}</small></button> })}</div><div className="training-schedule-actions"><span>{trainingWeekdays.length === (client?.days_per_week ?? 0) ? 'Расписание готово к сохранению.' : `Выбери ещё ${Math.max(0, (client?.days_per_week ?? 0) - trainingWeekdays.length)} дн.`}</span><button type="button" className="secondary-button" onClick={() => void saveTrainingSchedule()} disabled={trainingScheduleSaving || trainingWeekdays.length !== (client?.days_per_week ?? 0) || (trainingWeekdays.length === savedTrainingWeekdays.length && trainingWeekdays.every((day, index) => day === savedTrainingWeekdays[index]))}>{trainingScheduleSaving ? 'Сохраняем…' : 'Сохранить расписание'}</button></div><div className="scheduled-workout-list">{scheduledWorkouts.map((item, index) => { const done = Boolean(item.plan && completedWorkoutKeys.has(`${item.plan.id}:${item.date}`)); const future = item.date > todayKey; return <div className={`scheduled-workout-row ${selectedTrainingWeekday === item.weekday ? 'selected' : ''}`} key={item.weekday}><button type="button" className="scheduled-workout-select" onClick={() => setSelectedTrainingWeekday(item.weekday)} aria-pressed={selectedTrainingWeekday === item.weekday}><span className="scheduled-workout-date">{weekdayLabels[item.weekday - 1]}<small>{new Date(`${item.date}T00:00:00`).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' })}</small></span><span className="scheduled-workout-title">{item.plan?.title ?? 'Тренировка'}</span></button>{item.plan && <button type="button" className={`workout-complete-toggle ${done ? 'is-complete' : ''}`} onClick={() => void toggleWorkoutCompletion(item.plan!.id, item.date)} disabled={workoutSavingDayId === item.plan.id || future || trainingWeekdays.length !== savedTrainingWeekdays.length || !trainingWeekdays.every((day, dayIndex) => day === savedTrainingWeekdays[dayIndex])} aria-pressed={done} aria-label={future ? 'Тренировка запланирована на будущий день' : done ? 'Снять отметку о тренировке' : 'Отметить тренировку выполненной'}><span aria-hidden="true">{done ? '✓' : '□'}</span>{future ? 'Запланировано' : workoutSavingDayId === item.plan.id ? 'Сохраняем…' : done ? 'Выполнено' : 'Отметить'}</button>}</div> })}</div></section><section className="workout-tracker"><div className="workout-tracker-heading"><div><span className="eyebrow">ПРОГРЕСС</span><h3>Твой ритм.</h3></div><p>{workoutStreak > 0 ? `Серия уже ${workoutStreak} дн. Продолжай в том же духе!` : 'Начни новую серию — отметь первую тренировку сегодня.'}</p></div><div className="workout-tracker-stats"><div><strong>{completedThisWeek}<small> / {plannedWorkouts}</small></strong><span>За эту неделю</span></div><div><strong>{workoutStreak}<small> дн.</small></strong><span>Серия тренировок</span></div><div><strong>{weeklyGoalPercent}%</strong><span>Недельная цель</span></div></div><div className="workout-goal-track" role="progressbar" aria-label="Прогресс недельной цели" aria-valuemin={0} aria-valuemax={100} aria-valuenow={weeklyGoalPercent}><i style={{ width: `${weeklyGoalPercent}%` }} /></div><div className="workout-week-history" aria-label="Тренировки за последние четыре недели">{lastFourWeeks.map(week => <div className="workout-week-column" key={week.label}><span>{week.count}</span><i style={{ height: `${Math.max(6, week.count / maxWeeklyCompletions * 48)}px` }} /><small>{week.label}</small></div>)}</div></section>{selectedWorkout?.plan ? <article className="workout-day workout-day-detail"><div className="workout-day-head"><span className="day-number">{String(trainingWeekdays.indexOf(selectedWorkout.weekday) + 1).padStart(2, '0')}</span><div><span className="eyebrow">ПЛАН НА {weekdayLabels[selectedWorkout.weekday - 1].toUpperCase()}</span><h3>{selectedWorkout.plan.title}</h3></div><span className="day-weekday">{selectedWorkout.plan.workout_items.length} упражнений</span></div><div className="exercise-list">{selectedWorkout.plan.workout_items.map(item => <div className="exercise-row" key={item.id}><span className="exercise-icon">↗</span><div className="exercise-name"><strong>{item.exercise.name}</strong><small>{item.exercise.muscle_group} · {item.exercise.description}</small></div><span className="exercise-dose">{item.sets} × {item.repetitions}<small>отдых {item.rest_seconds} сек.</small></span></div>)}</div><button type="button" className={`workout-complete-toggle workout-detail-complete ${completedWorkoutKeys.has(`${selectedWorkout.plan.id}:${selectedWorkout.date}`) ? 'is-complete' : ''}`} onClick={() => void toggleWorkoutCompletion(selectedWorkout.plan!.id, selectedWorkout.date)} disabled={workoutSavingDayId === selectedWorkout.plan.id || selectedWorkout.date > todayKey} aria-pressed={completedWorkoutKeys.has(`${selectedWorkout.plan.id}:${selectedWorkout.date}`)}><span aria-hidden="true">{completedWorkoutKeys.has(`${selectedWorkout.plan.id}:${selectedWorkout.date}`) ? '\u2713' : '\u25a1'}</span>{completedWorkoutKeys.has(`${selectedWorkout.plan.id}:${selectedWorkout.date}`) ? '\u0412\u044b\u043f\u043e\u043b\u043d\u0435\u043d\u043e' : selectedWorkout.date > todayKey ? '\u0417\u0430\u043f\u043b\u0430\u043d\u0438\u0440\u043e\u0432\u0430\u043d\u043e' : '\u041e\u0442\u043c\u0435\u0442\u0438\u0442\u044c \u0442\u0440\u0435\u043d\u0438\u0440\u043e\u0432\u043a\u0443'}</button><p className="workout-motivation">{workoutStreak > 0 ? 'Каждая тренировка укрепляет привычку. Ты уже на хорошем пути.' : 'Не нужно быть идеальным — достаточно просто начать.'}</p></article> : <div className="empty-state">Выбери и сохрани тренировочные дни, чтобы увидеть план на выбранный день.</div>}
+          {nutritionPlan && <section className="nutrition-card"><div className="section-heading compact"><div><span className="eyebrow">ПИТАНИЕ НА ДЕНЬ</span><h3>Меню с ингредиентами.</h3></div><span className="calories-total">{nutritionPlan.calories}<small>ккал</small></span></div><div className="macro-grid"><div><strong>{Math.round(nutritionPlan.protein_grams)} г</strong><small>Белки</small></div><div><strong>{Math.round(nutritionPlan.fat_grams)} г</strong><small>Жиры</small></div><div><strong>{Math.round(nutritionPlan.carbs_grams)} г</strong><small>Углеводы</small></div></div><div className="meal-plan-grid">{exampleMeals.map((meal, index) => <article className="meal-plan-card" key={meal.title}><div className="meal-plan-card-heading"><span>{meal.time}</span><div><small>ПРИЁМ ПИЩИ {index + 1}</small><h4>{meal.title}</h4></div></div><strong className="meal-recipe-name">{meal.name}</strong><ul>{meal.ingredients.map(([ingredient, amount]) => <li key={ingredient}><span>{ingredient}</span><strong>{Math.round(amount * mealScale / 5) * 5} г</strong></li>)}</ul></article>)}</div><small className="nutrition-note">Это пример меню с ориентировочными порциями под вашу калорийность. Продукты можно заменять с учётом предпочтений и ограничений. Расчёт не заменяет консультацию специалиста.</small><button className="profile-edit-link" onClick={async () => { setProgramLoading(true); setProgramError(''); try { const meal = await api<WorkoutProgram['meal_plans'][number]>('/client/program/nutrition/recalculate', token, { method: 'POST' }); setProgram(current => current ? { ...current, meal_plans: [meal] } : current) } catch (reason) { setProgramError(reason instanceof Error ? reason.message : 'Не удалось обновить план питания.') } finally { setProgramLoading(false) } }}>Пересчитать питание <span>↗</span></button></section>}
         </> : <div className="program-empty"><div className="empty-symbol">◷</div><span className="eyebrow">ПЕРСОНАЛЬНЫЙ ПЛАН</span><h3>Начните с программы.</h3><p>Составим расписание тренировок и рассчитаем ориентир по калориям и БЖУ на основе вашего профиля.</p><button className="primary-button" onClick={() => createProgram()} disabled={programLoading}>Создать программу <span>↗</span></button></div>}
       </section>}
         {activeSection === 'progress' && <section className="progress-page">
@@ -890,7 +1009,9 @@ export default function App() {
     </>}
           {activeSection === 'account' && <section className="account-page">
         <div className="section-heading"><div><span className="eyebrow">ЛИЧНЫЙ КАБИНЕТ</span><h2>Настройки аккаунта.</h2></div></div>
-        <form className="account-card" onSubmit={saveAccount}>
+        <button type="button" className="account-edit-toggle" aria-expanded={accountEditorOpen} onClick={() => setAccountEditorOpen(open => !open)}><span>{accountEditorOpen ? "Скрыть настройки" : "Редактировать профиль"}</span><span aria-hidden="true">{accountEditorOpen ? "−" : "+"}</span></button>
+        <section className="account-logout"><div><strong>Выход из аккаунта</strong><p>Потребуется снова войти с электронной почтой и паролем</p></div><button type="button" className="danger-button" onClick={confirmSignOut}>Выйти</button></section>
+        {accountEditorOpen && <form className="account-card" onSubmit={saveAccount}>
           <div className="account-photo-row"><div className="account-photo">{accountAvatar ? <img src={accountAvatar} alt="Фото профиля" /> : <span>{accountName?.[0] ?? 'G'}</span>}</div><div><strong>Фото профиля</strong><p>Изображение автоматически уменьшается перед сохранением.</p><label className="secondary-button account-upload">Выбрать фото<input type="file" accept="image/jpeg,image/png,image/webp" onChange={event => void selectAccountPhoto(event.target.files?.[0])} /></label>{accountAvatar && <button type="button" className="text-button" onClick={() => setAccountAvatar(null)}>Удалить фото</button>}</div></div>
           <label htmlFor="account-name">Имя</label><input id="account-name" value={accountName} onChange={event => setAccountName(event.target.value)} minLength={2} maxLength={200} required />
           <label htmlFor="account-email">Электронная почта</label><input id="account-email" type="email" value={user?.email ?? ''} readOnly />
@@ -898,8 +1019,8 @@ export default function App() {
           <label htmlFor="account-current-password">Текущий пароль</label><input id="account-current-password" type="password" autoComplete="current-password" minLength={8} value={accountCurrentPassword} onChange={event => setAccountCurrentPassword(event.target.value)} />
           <label htmlFor="account-new-password">Новый пароль</label><input id="account-new-password" type="password" autoComplete="new-password" minLength={8} maxLength={128} value={accountNewPassword} onChange={event => setAccountNewPassword(event.target.value)} />
           <button className="primary-button" disabled={busy}>{busy ? 'Сохраняем…' : 'Сохранить настройки'} <span>↗</span></button>
-        </form>
-        <section className="account-logout"><div><strong>Выход из аккаунта</strong><p>Потребуется снова войти с электронной почтой и паролем.</p></div><button type="button" className="danger-button" onClick={confirmSignOut}>Выйти</button></section>
+        </form>}
+
       </section>}
 <footer className="dashboard-footer"><span>GYMAI <span className="footer-dot">✳</span> ДВИГАЙСЯ В СВОЁМ ТЕМПЕ</span><span>МЕНЬШЕ ШУМА. БОЛЬШЕ ДВИЖЕНИЯ.</span></footer></main></div>
 }
