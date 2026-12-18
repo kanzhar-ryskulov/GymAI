@@ -202,3 +202,13 @@ class WorkoutItem(Base):
     rest_seconds: Mapped[int] = mapped_column(Integer, default=60)
     workout_day: Mapped[WorkoutDay] = relationship(back_populates="workout_items")
     exercise: Mapped[Exercise] = relationship()
+
+
+class WorkoutCompletion(Base):
+    __tablename__ = "workout_completions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id", ondelete="CASCADE"), index=True)
+    program_id: Mapped[int] = mapped_column(ForeignKey("programs.id", ondelete="CASCADE"), index=True)
+    workout_day_id: Mapped[int] = mapped_column(ForeignKey("workout_days.id", ondelete="CASCADE"), index=True)
+    completed_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, index=True)

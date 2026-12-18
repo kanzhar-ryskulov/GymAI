@@ -13,6 +13,7 @@ type WorkoutProgram = {
   workout_days: { id: number; day_of_week: number; title: string; workout_items: { id: number; sets: number; repetitions: number; rest_seconds: number; exercise: { id: number; name: string; muscle_group: string; difficulty: string; description: string } }[] }[]
   meal_plans: { id: number; calories: number; protein_grams: number; fat_grams: number; carbs_grams: number; menu_example: string }[]
 }
+type WorkoutCompletion = { id: number; client_id: number; program_id: number; workout_day_id: number; completed_at: string }
 type ProgressData = { weight_history: { id: number; measured_at: string; weight_kg: number; body_fat_percent: number | null }[]; completed_tasks: number; total_tasks: number; task_completion_percent: number; visits_count: number; visits_this_week: number }
 type WeeklyTask = { id: number; title: string; description: string; is_completed: boolean; completed: boolean; week_start: string }
 type PersonalTask = { id: number; title: string; description: string; due_date: string | null; priority: 'low' | 'normal' | 'high'; is_completed: boolean; created_at: string; completed_at: string | null }
@@ -29,6 +30,10 @@ type ForecastData = { generated_at: string; history_start: string; history_end: 
 function extractCheckinCode(value: string): string | null {
   try { return new URL(value).searchParams.get('checkin') }
   catch { return /^\d{4}-\d{2}-\d{2}\.[\w-]+$/.test(value) ? value : null }
+}
+
+function localDateKey(value: Date): string {
+  return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`
 }
 
 async function api<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
@@ -88,6 +93,8 @@ export default function App() {
   const [program, setProgram] = useState<WorkoutProgram | null>(null)
   const [programLoading, setProgramLoading] = useState(false)
   const [programError, setProgramError] = useState('')
+  const [workoutCompletions, setWorkoutCompletions] = useState<WorkoutCompletion[]>([])
+  const [workoutSavingDayId, setWorkoutSavingDayId] = useState<number | null>(null)
   const [progress, setProgress] = useState<ProgressData | null>(null)
   const [weeklyTasks, setWeeklyTasks] = useState<WeeklyTask[]>([])
   const [personalTasks, setPersonalTasks] = useState<PersonalTask[]>([])
@@ -426,6 +433,32 @@ export default function App() {
   async function openWorkouts() {
     setActiveSection('workouts'); setProgramError('')
     if (!program && !programLoading) await loadProgram()
+    await loadWorkoutCompletions()
+    if (!progress && !progressLoading) await loadProgress()
+  }
+
+  async function loadWorkoutCompletions() {
+    try {
+      setWorkoutCompletions(await api<WorkoutCompletion[]>('/client/workout-completions', token))
+    } catch (reason) {
+      setProgramError(reason instanceof Error ? reason.message : 'Не удалось загрузить отметки тренировок.')
+    }
+  }
+
+  async function toggleWorkoutCompletion(dayId: number) {
+    const today = new Date()
+    const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
+    const completedToday = workoutCompletions.some(item => item.workout_day_id === dayId && item.completed_at.slice(0, 10) === todayKey)
+    setWorkoutSavingDayId(dayId); setProgramError('')
+    try {
+      await api<void>(`/client/workout-days/${dayId}/completion`, token, {
+        method: 'PATCH', body: JSON.stringify({ completed: !completedToday }),
+      })
+      await loadWorkoutCompletions()
+      if (!completedToday) setSuccess('Тренировка отмечена. Отличная работа!')
+    } catch (reason) {
+      setProgramError(reason instanceof Error ? reason.message : 'Не удалось сохранить отметку тренировки.')
+    } finally { setWorkoutSavingDayId(null) }
   }
 
   async function loadProgress() {
@@ -657,6 +690,31 @@ export default function App() {
 
   const activeMembership = myMemberships.find(item => item.status === 'active' && item.end_date >= new Date().toISOString().slice(0, 10))
   const activeMembershipType = activeMembership && membershipTypes.find(item => item.id === activeMembership.membership_type_id)
+  const today = new Date()
+  const todayKey = localDateKey(today)
+  const monday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - ((today.getDay() + 6) % 7))
+  const weekStartKey = localDateKey(monday)
+  const completionDates = workoutCompletions.map(item => item.completed_at.slice(0, 10))
+  const uniqueCompletionDates = new Set(completionDates)
+  const completedThisWeek = completionDates.filter(day => day >= weekStartKey && day <= todayKey).length
+  const completedTodayIds = new Set(workoutCompletions.filter(item => item.completed_at.slice(0, 10) === todayKey).map(item => item.workout_day_id))
+  const plannedWorkouts = client?.days_per_week ?? program?.workout_days.length ?? 0
+  const weeklyGoalPercent = plannedWorkouts > 0 ? Math.min(100, Math.round(completedThisWeek / plannedWorkouts * 100)) : 0
+  const workoutStreak = (() => {
+    const cursor = new Date(today.getFullYear(), today.getMonth(), today.getDate())
+    if (!uniqueCompletionDates.has(localDateKey(cursor))) cursor.setDate(cursor.getDate() - 1)
+    let streak = 0
+    while (uniqueCompletionDates.has(localDateKey(cursor))) { streak += 1; cursor.setDate(cursor.getDate() - 1) }
+    return streak
+  })()
+  const lastFourWeeks = Array.from({ length: 4 }, (_, index) => {
+    const start = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() - (3 - index) * 7)
+    const startKey = localDateKey(start)
+    const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 7)
+    const endKey = localDateKey(end)
+    return { label: `${start.getDate()}.${String(start.getMonth() + 1).padStart(2, '0')}`, count: completionDates.filter(day => day >= startKey && day < endKey).length }
+  })
+  const maxWeeklyCompletions = Math.max(1, ...lastFourWeeks.map(week => week.count), plannedWorkouts)
 
   if (!token) return <main className="login-shell"><section className="login-card"><div className="brand"><span className="brand-mark">G</span><span>GYM<span className="brand-ai">AI</span></span></div><p className="eyebrow">ЛИЧНЫЙ КАБИНЕТ</p><h1>Сильнее<br />с каждым днём.</h1><p className="login-copy">Тренировки, цели и прогресс — в одном месте.</p><form onSubmit={signIn}><label htmlFor="email">Электронная почта</label><input id="email" type="email" autoComplete="email" placeholder="you@example.com" value={email} onChange={e => setEmail(e.target.value)} required /><label htmlFor="password">Пароль</label><input id="password" type="password" autoComplete="current-password" placeholder="Введите пароль" value={password} onChange={e => setPassword(e.target.value)} required />{error && <p className="error">{error}</p>}<button className="primary-button" disabled={busy}>{busy ? 'Входим…' : 'Войти в кабинет'} <span>↗</span></button></form><p className="login-foot">Войдите с аккаунтом клиента или администратора.</p></section><aside className="login-art"><div className="art-orbit orbit-one"/><div className="art-orbit orbit-two"/><div className="art-caption"><span className="live-dot"/> ТВОЙ ПУТЬ НАЧИНАЕТСЯ ЗДЕСЬ</div><div className="art-stat"><span>01</span><div><strong>Цель задаёт направление</strong><small>Планируй. Тренируйся. Расти.</small></div><span className="art-arrow">↗</span></div><div className="art-figure">G<span>.</span></div></aside></main>
 
@@ -749,7 +807,7 @@ export default function App() {
         {programError && <div className="notice" role="alert">{programError}{programError.includes('актуальный замер веса') && <button type="button" className="secondary-button program-weight-link" onClick={() => void openProgress()}>Перейти к замерам веса ↗</button>}</div>}
         {programLoading ? <div className="empty-state">Загружаем вашу программу…</div> : program ? <>
           <div className="program-summary"><div><span className="eyebrow">ПЕРСОНАЛЬНАЯ ПРОГРАММА · ВЕРСИЯ {program.version}</span><h3>{program.name}</h3><p>План подобран под вашу цель, уровень и доступные тренировочные дни.</p></div><span className="program-days">{program.workout_days.length}<small>тренировок<br/>в неделю</small></span></div>
-          <div className="workout-days">{program.workout_days.slice().sort((a, b) => a.day_of_week - b.day_of_week).map((day, index) => <article className="workout-day" key={day.id}><div className="workout-day-head"><span className="day-number">{String(index + 1).padStart(2, '0')}</span><div><span className="eyebrow">ТРЕНИРОВОЧНЫЙ ДЕНЬ</span><h3>{day.title}</h3></div><span className="day-weekday">ДЕНЬ {day.day_of_week}</span></div><div className="exercise-list">{day.workout_items.map(item => <div className="exercise-row" key={item.id}><span className="exercise-icon">↗</span><div className="exercise-name"><strong>{item.exercise.name}</strong><small>{item.exercise.muscle_group} · {item.exercise.description}</small></div><span className="exercise-dose">{item.sets} × {item.repetitions}<small>отдых {item.rest_seconds} сек.</small></span></div>)}</div></article>)}</div>
+          <section className="workout-tracker"><div className="workout-tracker-heading"><div><span className="eyebrow">ТРЕКЕР ТРЕНИРОВОК</span><h3>Твой ритм.</h3></div><p>{workoutStreak > 0 ? `Серия уже ${workoutStreak} дн. Продолжай в том же духе!` : 'Начни новую серию — отметь первую тренировку сегодня.'}</p></div><div className="workout-tracker-stats"><div><strong>{completedThisWeek}<small> / {plannedWorkouts}</small></strong><span>За эту неделю</span></div><div><strong>{workoutStreak}<small> дн.</small></strong><span>Серия тренировок</span></div><div><strong>{weeklyGoalPercent}%</strong><span>Недельная цель</span></div></div><div className="workout-goal-track" role="progressbar" aria-label="Прогресс недельной цели" aria-valuemin={0} aria-valuemax={100} aria-valuenow={weeklyGoalPercent}><i style={{ width: `${weeklyGoalPercent}%` }} /></div><div className="workout-week-history" aria-label="Тренировки за последние четыре недели">{lastFourWeeks.map(week => <div className="workout-week-column" key={week.label}><span>{week.count}</span><i style={{ height: `${Math.max(6, week.count / maxWeeklyCompletions * 48)}px` }} /><small>{week.label}</small></div>)}</div></section><div className="workout-days">{program.workout_days.slice().sort((a, b) => a.day_of_week - b.day_of_week).map((day, index) => <article className="workout-day" key={day.id}><div className="workout-day-head"><span className="day-number">{String(index + 1).padStart(2, '0')}</span><div><span className="eyebrow">ТРЕНИРОВОЧНЫЙ ДЕНЬ</span><h3>{day.title}</h3></div><span className="day-weekday">ДЕНЬ {day.day_of_week}</span><button type="button" className={`workout-complete-toggle ${completedTodayIds.has(day.id) ? 'is-complete' : ''}`} onClick={() => void toggleWorkoutCompletion(day.id)} disabled={workoutSavingDayId === day.id} aria-pressed={completedTodayIds.has(day.id)}><span aria-hidden="true">{completedTodayIds.has(day.id) ? '✓' : '□'}</span>{workoutSavingDayId === day.id ? 'Сохраняем…' : completedTodayIds.has(day.id) ? 'Готово сегодня' : 'Отметить тренировку'}</button></div><div className="exercise-list">{day.workout_items.map(item => <div className="exercise-row" key={item.id}><span className="exercise-icon">↗</span><div className="exercise-name"><strong>{item.exercise.name}</strong><small>{item.exercise.muscle_group} · {item.exercise.description}</small></div><span className="exercise-dose">{item.sets} × {item.repetitions}<small>отдых {item.rest_seconds} сек.</small></span></div>)}</div></article>)}</div>
           {program.meal_plans[0] && <section className="nutrition-card"><div className="section-heading compact"><div><span className="eyebrow">ПЛАН ПИТАНИЯ</span><h3>Ориентир на день.</h3></div><span className="calories-total">{program.meal_plans[0].calories}<small>ккал</small></span></div><div className="macro-grid"><div><strong>{Math.round(program.meal_plans[0].protein_grams)} г</strong><small>Белки</small></div><div><strong>{Math.round(program.meal_plans[0].fat_grams)} г</strong><small>Жиры</small></div><div><strong>{Math.round(program.meal_plans[0].carbs_grams)} г</strong><small>Углеводы</small></div></div><p className="menu-example">{program.meal_plans[0].menu_example}</p><small className="nutrition-note">Расчёт носит информационный характер и не заменяет консультацию специалиста.</small><button className="profile-edit-link" onClick={async () => { setProgramLoading(true); setProgramError(''); try { const meal = await api<WorkoutProgram['meal_plans'][number]>('/client/program/nutrition/recalculate', token, { method: 'POST' }); setProgram(current => current ? { ...current, meal_plans: [meal] } : current) } catch (reason) { setProgramError(reason instanceof Error ? reason.message : 'Не удалось обновить план питания.') } finally { setProgramLoading(false) } }}>Пересчитать питание <span>↗</span></button></section>}
         </> : <div className="program-empty"><div className="empty-symbol">◷</div><span className="eyebrow">ПЕРСОНАЛЬНЫЙ ПЛАН</span><h3>Начните с программы.</h3><p>Составим расписание тренировок и рассчитаем ориентир по калориям и БЖУ на основе вашего профиля.</p><button className="primary-button" onClick={() => createProgram()} disabled={programLoading}>Создать программу <span>↗</span></button></div>}
       </section>}
