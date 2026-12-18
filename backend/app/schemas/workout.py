@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 
 class TrainingScheduleRead(BaseModel):
     weekdays: list[int]
+    is_saved: bool
 
 
 class TrainingScheduleUpdate(BaseModel):
