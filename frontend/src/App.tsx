@@ -34,6 +34,10 @@ function extractCheckinCode(value: string): string | null {
   catch { return /^\d{4}-\d{2}-\d{2}\.[\w-]+$/.test(value) ? value : null }
 }
 
+
+
+
+
 function readSectionFromHash(): AppSection {
   const section = window.location.hash.slice(1)
   const sections: AppSection[] = ['overview', 'workouts', 'progress', 'checkin', 'clients', 'dashboard', 'visits', 'ml', 'forecast', 'account']
@@ -42,6 +46,10 @@ function readSectionFromHash(): AppSection {
 
 function localDateKey(value: Date): string {
   return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`
+
+
+
+
 }
 
 async function api<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
@@ -380,24 +388,7 @@ export default function App() {
     setMyMemberships([]); setPurchasingId(null); setEditingProfile(false); setError(''); setSuccess('')
   }
 
-  useEffect(() => {
-    if (!token || !user || restoredSectionToken.current === token) return
-    restoredSectionToken.current = token
-    if (user.role === 'admin') {
-      if (['workouts', 'progress', 'checkin'].includes(activeSection)) {
-        setActiveSection('overview')
-        return
-      }
-      if (activeSection === 'dashboard') void openAdminDashboard()
-      else if (activeSection === 'clients') void openAdminClients()
-      else if (activeSection === 'visits') void openAdminVisits()
-      else if (activeSection === 'ml') void openMlAnalytics()
-      else if (activeSection === 'forecast') void openForecast()
-    } else if (['clients', 'dashboard', 'visits', 'ml', 'forecast'].includes(activeSection)) {
-      setActiveSection('overview')
-    } else if (activeSection === 'workouts') void openWorkouts()
-    else if (activeSection === 'progress') void openProgress()
-  }, [token, user])
+
 
   function confirmSignOut() {
     if (window.confirm('Выйти из аккаунта?')) signOut()
@@ -737,6 +728,25 @@ async function adaptProgram(nextLevel: string) {
     catch (reason) { setForecastError(reason instanceof Error ? reason.message : 'Не удалось загрузить прогноз.') }
     finally { setForecastLoading(false) }
   }
+
+  useEffect(() => {
+    if (!token || !user || restoredSectionToken.current === token) return
+    restoredSectionToken.current = token
+    if (user.role === 'admin') {
+      if (['workouts', 'progress', 'checkin'].includes(activeSection)) {
+        setActiveSection('overview')
+        return
+      }
+      if (activeSection === 'dashboard') void openAdminDashboard()
+      else if (activeSection === 'clients') void openAdminClients()
+      else if (activeSection === 'visits') void openAdminVisits()
+      else if (activeSection === 'ml') void openMlAnalytics()
+      else if (activeSection === 'forecast') void openForecast()
+    } else if (['clients', 'dashboard', 'visits', 'ml', 'forecast'].includes(activeSection)) {
+      setActiveSection('overview')
+    } else if (activeSection === 'workouts') void openWorkouts()
+    else if (activeSection === 'progress') void openProgress()
+  }, [token, user])
 
   async function exportChurnRisk() {
     setChurnError('')
