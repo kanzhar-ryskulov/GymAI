@@ -1,6 +1,8 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, Response
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -14,6 +16,13 @@ from app.schemas.workout import (
 )
 
 router = APIRouter(prefix="/client", tags=["client workout tracking"])
+
+
+def _local_today() -> date:
+    try:
+        return datetime.now(ZoneInfo("Asia/Almaty")).date()
+    except ZoneInfoNotFoundError:
+        return datetime.now(timezone(timedelta(hours=5))).date()
 
 
 def _default_weekdays(count: int) -> list[int]:
@@ -32,13 +41,10 @@ def get_training_schedule(
         preferred = weekdays[:client.days_per_week]
         preferred.extend(day for day in _default_weekdays(client.days_per_week) if day not in preferred)
         weekdays = sorted(preferred[:client.days_per_week])
-    if schedule is None:
-        db.add(ClientTrainingSchedule(client_id=client.id, weekdays=weekdays))
-        db.commit()
-    elif schedule.weekdays != weekdays:
+    if schedule is not None and schedule.weekdays != weekdays:
         schedule.weekdays = weekdays
         db.commit()
-    return {"weekdays": weekdays}
+    return {"weekdays": weekdays, "is_saved": schedule is not None}
 
 
 @router.put("/training-schedule", response_model=TrainingScheduleRead)
@@ -53,13 +59,15 @@ def save_training_schedule(
             detail=f"Choose exactly {client.days_per_week} training days",
         )
     schedule = db.query(ClientTrainingSchedule).filter(ClientTrainingSchedule.client_id == client.id).one_or_none()
+    if schedule is not None and sorted(schedule.weekdays) != payload.weekdays and _local_today().isoweekday() != 7:
+        raise HTTPException(status_code=409, detail="Training schedule can only be changed on Sundays")
     if schedule is None:
         schedule = ClientTrainingSchedule(client_id=client.id, weekdays=payload.weekdays)
         db.add(schedule)
     else:
         schedule.weekdays = payload.weekdays
     db.commit()
-    return {"weekdays": payload.weekdays}
+    return {"weekdays": payload.weekdays, "is_saved": True}
 
 
 @router.get("/workout-completions", response_model=list[WorkoutCompletionRead])
@@ -95,10 +103,26 @@ def update_workout_completion(
     if workout_day is None:
         raise HTTPException(status_code=404, detail="Workout day not found")
 
-    today = date.today()
-    week_start = today - timedelta(days=today.weekday())
-    if payload.completed_on < week_start or payload.completed_on > today:
-        raise HTTPException(status_code=422, detail="Workout date must be in the current week and not in the future")
+    today = _local_today()
+    if payload.completed_on != today:
+        raise HTTPException(status_code=422, detail="A workout can only be marked on its scheduled day")
+    if not payload.completed:
+        raise HTTPException(status_code=422, detail="A completed workout cannot be unmarked")
+
+    schedule = db.query(ClientTrainingSchedule).filter(ClientTrainingSchedule.client_id == client.id).one_or_none()
+    weekdays = sorted(schedule.weekdays) if schedule else []
+    if today.isoweekday() not in weekdays:
+        raise HTTPException(status_code=422, detail="Today is not in your training schedule")
+
+    program_days = (
+        db.query(WorkoutDay)
+        .filter(WorkoutDay.program_id == workout_day.program_id)
+        .order_by(WorkoutDay.day_of_week, WorkoutDay.id)
+        .all()
+    )
+    scheduled_index = weekdays.index(today.isoweekday())
+    if scheduled_index >= len(program_days) or program_days[scheduled_index].id != workout_day.id:
+        raise HTTPException(status_code=422, detail="This workout is not scheduled for today")
     today_completion = (
         db.query(WorkoutCompletion)
         .filter(
@@ -110,15 +134,23 @@ def update_workout_completion(
         .first()
     )
 
-    if payload.completed and today_completion is None:
+    if today_completion is None:
         db.add(WorkoutCompletion(
             client_id=client.id,
             program_id=workout_day.program_id,
             workout_day_id=workout_day.id,
             completed_on=payload.completed_on,
         ))
-    elif not payload.completed and today_completion is not None:
-        db.delete(today_completion)
-
-    db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            # A repeated request from another tab may have inserted it first.
+            existing = db.query(WorkoutCompletion).filter(
+                WorkoutCompletion.client_id == client.id,
+                WorkoutCompletion.workout_day_id == workout_day.id,
+                WorkoutCompletion.completed_on == payload.completed_on,
+            ).one_or_none()
+            if existing is None:
+                raise
     return Response(status_code=204)
