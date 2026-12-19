@@ -27,19 +27,65 @@ frontend/      адаптивный веб-интерфейс
 ml/            обучение и оценка моделей
 ```
 
-## Локальный запуск API
+В `backend/app` находятся роутеры, схемы, модели и сервисы API; `backend/tests` содержит интеграционные тесты; `backend/scripts` — инструменты для данных и ML.
 
-Нужен Python 3.10 или новее. Из корня репозитория:
+## Требования и установка
+
+Нужны Python 3.10 или новее и pip. Из корня репозитория создайте виртуальное окружение и установите зависимости:
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate  # Windows: .venv\\Scripts\\activate
-pip install -r backend/requirements.txt
-cd backend
-uvicorn app.main:app --reload
+python3 -m venv .venv
+source .venv/bin/activate  # Windows: .venv\Scripts\activate
+python -m pip install --upgrade pip
+python -m pip install -r backend/requirements.txt
 ```
 
-API создаёт SQLite-файл при старте. Проверка: откройте `http://127.0.0.1:8000/health` — ожидается `{"status":"ok"}`.
+## Конфигурация
+
+Скопируйте `.env.example` в `.env` (если файла-примера нет, создайте `.env` вручную). API читает `GYMAI_DATABASE_URL` и `GYMAI_SECRET_KEY` из переменных окружения. Локальная SQLite-база по умолчанию создаётся в `backend/gym_ai.db`.
+
+Пример `.env` для локальной разработки:
+
+```dotenv
+GYMAI_DATABASE_URL=sqlite:///./gym_ai.db
+GYMAI_SECRET_KEY=replace-with-a-long-random-secret
+```
+
+Для Linux/macOS активируйте переменные из `.env` командой `set -a; source .env; set +a` перед запуском. В PowerShell задайте их через `$env:GYMAI_SECRET_KEY` и `$env:GYMAI_DATABASE_URL`. Не используйте демонстрационный секрет в опубликованном или рабочем окружении.
+
+## Запуск API и Swagger
+
+Из корня проекта:
+
+```bash
+source .venv/bin/activate  # Windows: .venv\Scripts\activate
+set -a; source .env; set +a  # если создали .env; Windows — задайте переменные PowerShell
+cd backend
+python -m uvicorn app.main:app --reload
+```
+
+При запуске API автоматически создаёт таблицы. Документация Swagger UI доступна по адресу [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs), альтернативная документация ReDoc — `/redoc`. Проверка доступности: `http://127.0.0.1:8000/health`.
+
+Для интерактивных запросов авторизуйтесь через `POST /auth/register` или `POST /auth/login`, затем нажмите **Authorize** и введите bearer-токен. Административные маршруты требуют пользователя с ролью `admin`; создать его можно из корня:
+
+```bash
+python backend/scripts/create_admin.py admin@example.com
+```
+
+Скрипт запросит пароль. Для локальной демонстрации можно создать данные командой ниже; она перезаписывает содержимое настроенной базы данных:
+
+```bash
+python backend/scripts/generate_data.py
+```
+
+Скрипт использует seed `20261215` и создаёт синтетические записи. После генерации подготовьте датасет churn и выполните ML-скрипты согласно разделам ниже.
+
+## Тестовые аккаунты
+
+Регистрация через `POST /auth/register` создаёт клиентский аккаунт; пароль задаётся при регистрации. Отдельных встроенных тестовых логинов и паролей нет. Для админских запросов создайте локального администратора через `backend/scripts/create_admin.py`.
+```
+
+## Локальный запуск API
 
 ### Расчёт калорий и БЖУ
 
