@@ -1,6 +1,7 @@
 import { FormEvent, Fragment, useEffect, useRef, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import type { IScannerControls } from '@zxing/browser'
+import './trainer.css'
 
 type User = { id: number; email: string; role: string; registered_at: string; full_name: string; avatar_data: string | null }
 type AppSection = 'overview' | 'workouts' | 'progress' | 'checkin' | 'clients' | 'dashboard' | 'visits' | 'ml' | 'forecast' | 'account' | 'staff'
@@ -99,10 +100,25 @@ type AssistantAdvice = { client: TrainerClient; period_days: number; completed_w
 function TrainerPortal({ token, user, onLogout }: { token: string; user: User; onLogout: () => void }) {
   const [clients, setClients] = useState<TrainerClient[]>([])
   const [selected, setSelected] = useState('')
+  const [query, setQuery] = useState('')
   const [advice, setAdvice] = useState<AssistantAdvice | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
-  useEffect(() => { void api<TrainerClient[]>('/trainer/clients', token).then(setClients).catch(reason => setError(reason instanceof Error ? reason.message : 'Не удалось загрузить клиентов.')) }, [token])
+  const [clientLoading, setClientLoading] = useState(true)
+  async function loadClients() {
+    setError(''); setClientLoading(true)
+    try {
+      const result = await api<TrainerClient[]>('/trainer/clients', token)
+      setClients(result)
+      setSelected(current => result.some(client => String(client.id) === current) ? current : '')
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : 'Не удалось загрузить список клиентов.'
+      setError(message.includes('JSON') || message.includes('Unexpected token')
+        ? 'Сервер вернул страницу сайта вместо ответа API. Проверьте, что фронтенд обновлён с прокси /trainer, и перезапустите frontend.'
+        : message)
+    } finally { setClientLoading(false) }
+  }
+  useEffect(() => { void loadClients() }, [token])
   async function inspectClient(id: string) {
     setSelected(id); setAdvice(null); setError('')
     if (!id) return
@@ -111,7 +127,9 @@ function TrainerPortal({ token, user, onLogout }: { token: string; user: User; o
     catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось подготовить рекомендации.') }
     finally { setLoading(false) }
   }
-  return <main className="dashboard"><header className="topbar"><div><span className="breadcrumb">GYMAI <span>/</span> РАБОЧЕЕ МЕСТО ТРЕНЕРА</span><h1>Помощник тренера <span className="wave">✳</span></h1></div><div className="top-actions"><span>{user.full_name}</span><button className="secondary-button" onClick={onLogout}>Выйти</button></div></header><section className="crm-clients"><div className="section-heading"><div><span className="eyebrow">НАЗНАЧЕННЫЕ КЛИЕНТЫ</span><h2>Прогресс и подсказки.</h2></div></div><label htmlFor="trainer-client">Клиент</label><select id="trainer-client" value={selected} onChange={event => void inspectClient(event.target.value)}><option value="">Выберите клиента</option>{clients.map(client => <option value={client.id} key={client.id}>{client.full_name}</option>)}</select>{error && <div className="notice" role="alert">{error}</div>}{clients.length === 0 && !error && <div className="empty-state">Пока нет назначенных клиентов. Попросите администратора назначить клиентов вашему аккаунту.</div>}{loading && <div className="empty-state">Анализируем данные…</div>}{advice && <article className="stat-card" style={{ marginTop: 24 }}><span className="eyebrow">ЗА ПОСЛЕДНИЕ {advice.period_days} ДНЕЙ</span><h3>{advice.client.full_name}</h3><div className="workout-tracker-stats"><div><strong>{advice.completed_workouts}<small> / {advice.expected_workouts}</small></strong><span>Тренировки · выполнение {advice.adherence_percent}%</span></div><div><strong>{advice.gym_visits}</strong><span>Посещения зала</span></div><div><strong>{advice.latest_weight_kg ?? '—'}<small> кг</small></strong><span>Последний замер веса</span></div></div><h3>Наблюдение</h3><p>{advice.signals.join(' ')}</p><h3>Рекомендация</h3><p>{advice.recommendation}</p><small>{advice.disclaimer}</small></article>}</section></main>
+  const visibleClients = clients.filter(client => client.full_name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
+  const selectedClient = clients.find(client => String(client.id) === selected)
+  return <div className="trainer-workspace"><header className="trainer-header"><div className="trainer-brand"><span className="trainer-brand-mark">G</span><span>GYMAI <span style={{ color: '#9dbb4c' }}>COACH</span></span></div><div className="trainer-header-meta"><span>{user.full_name}</span><button type="button" className="secondary-button" onClick={onLogout}>Выйти</button></div></header><main className="trainer-main"><div className="trainer-heading"><div><span className="eyebrow">РАБОЧЕЕ МЕСТО ТРЕНЕРА</span><h1>Помощник тренера <span className="wave">✳</span></h1><p>Следи за динамикой клиентов и выбирай следующий шаг.</p></div><span className="trainer-period">◷ &nbsp;АНАЛИЗ ЗА 28 ДНЕЙ</span></div>{error && <div className="trainer-notice" role="alert"><span>!</span><div><strong>Не удалось загрузить клиентов</strong>{error}<div><button className="trainer-refresh" onClick={() => void loadClients()}>Повторить запрос ↗</button></div></div></div>}<div className="trainer-layout"><aside className="trainer-client-panel"><div className="trainer-panel-head"><strong>Мои клиенты</strong><span className="trainer-count">{clients.length}</span></div><div className="trainer-search"><span>⌕</span><input aria-label="Поиск клиента" placeholder="Найти клиента" value={query} onChange={event => setQuery(event.target.value)}/></div>{clientLoading ? <div className="trainer-empty-list">Загружаем список клиентов…</div> : visibleClients.length ? <div className="trainer-client-list">{visibleClients.map(client => <button type="button" className={`trainer-client-option ${selected === String(client.id) ? 'selected' : ''}`} key={client.id} onClick={() => void inspectClient(String(client.id))}><span className="trainer-client-avatar">{client.full_name.trim().charAt(0).toUpperCase()}</span><span className="trainer-client-copy"><strong>{client.full_name}</strong><small>{goalNames[client.goal] ?? client.goal} · {levelNames[client.level] ?? client.level}</small></span><span className="trainer-client-chevron">›</span></button>)}</div> : <div className="trainer-empty-list">{query ? 'Совпадений не найдено. Попробуйте изменить запрос.' : 'Клиентов пока нет. Попросите администратора назначить вам клиентов.'}</div>}</aside><section className="trainer-content-panel">{!selectedClient ? <div className="trainer-welcome"><span className="trainer-welcome-icon">✳</span><h2>Выберите клиента</h2><p>Здесь появятся посещаемость, выполнение плана и подсказки, чтобы подготовиться к следующей встрече.</p></div> : <><div className="trainer-content-top"><span className="eyebrow">ПРОФИЛЬ КЛИЕНТА</span><h2>{selectedClient.full_name}</h2><p>{goalNames[selectedClient.goal] ?? selectedClient.goal} · {levelNames[selectedClient.level] ?? selectedClient.level} · план {selectedClient.days_per_week} дн. в неделю</p></div>{loading && <div className="trainer-loading">Готовим сводку клиента…</div>}{advice && <><div className="trainer-metric-grid"><div className="trainer-metric"><span>Тренировки за 28 дней</span><strong>{advice.completed_workouts}<small> / {advice.expected_workouts}</small></strong></div><div className="trainer-metric"><span>Выполнение плана</span><strong>{advice.adherence_percent}<small>%</small></strong></div><div className="trainer-metric"><span>Посещения зала</span><strong>{advice.gym_visits}</strong></div></div><div className="trainer-advice"><div className="trainer-advice-title"><span className="trainer-advice-icon">✳</span><strong>Рекомендация помощника</strong></div><p>{advice.recommendation}</p><div className="trainer-signals">{advice.signals.map((signal, index) => <span className="trainer-signal" key={index}>↗ &nbsp;{signal}</span>)}{advice.latest_weight_kg != null && <span className="trainer-signal">Вес: {advice.latest_weight_kg} кг{advice.previous_weight_kg != null ? ` · ранее ${advice.previous_weight_kg} кг` : ''}</span>}</div></div><p className="trainer-disclaimer">{advice.disclaimer}</p></>}{!loading && !advice && !error && <div className="trainer-loading">Сводка пока недоступна.</div>}</>}</section></div></main></div>
 }
 
 function AdminStaffPanel({ token }: { token: string }) {
