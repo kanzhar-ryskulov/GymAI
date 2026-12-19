@@ -12,6 +12,7 @@ export default defineConfig({
       '/clients': apiTarget,
       '/client': apiTarget,
       '/admin': apiTarget,
+      '/trainer': apiTarget,
       '/membership-types': apiTarget,
       '/memberships': apiTarget,
       '/payments': apiTarget,
