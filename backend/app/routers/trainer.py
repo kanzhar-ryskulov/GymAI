@@ -1,8 +1,9 @@
 from datetime import date, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -50,6 +51,23 @@ def list_trainers(_: User = Depends(require_admin), db: Session = Depends(get_db
              "clients": [_trainer_client(assignment.client) for assignment in
                          db.query(TrainerClientAssignment).filter_by(trainer_user_id=trainer.id).all()]}
             for trainer in trainers]
+
+
+@router.get("/admin/trainers/assignable-clients")
+def search_assignable_clients(
+    search: str = Query(default="", max_length=200),
+    _: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    query = db.query(Client).join(User, User.id == Client.user_id)
+    term = search.strip()
+    if term:
+        pattern = f"%{term}%"
+        query = query.filter(or_(Client.full_name.ilike(pattern), User.email.ilike(pattern)))
+    return [
+        {**_trainer_client(client), "email": client.user.email}
+        for client in query.order_by(Client.full_name, Client.id).limit(50).all()
+    ]
 
 
 @router.post("/admin/trainers/{trainer_id}/clients", status_code=status.HTTP_201_CREATED)
