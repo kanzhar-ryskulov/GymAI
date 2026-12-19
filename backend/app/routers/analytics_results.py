@@ -14,6 +14,7 @@ from app.dependencies import require_admin
 from app.models import Client, User
 from app.schemas.analytics import ChurnRiskRead
 from app.services.churn_features import CHURN_FEATURE_COLUMNS, build_current_client_churn_features
+from app.services.retention_agent import build_retention_advice
 
 router = APIRouter(prefix="/admin/analytics", tags=["admin analytics"])
 ARTIFACT_DIR = Path(__file__).resolve().parents[3] / "ml" / "artifacts"
@@ -70,15 +71,19 @@ def _load_churn_rows(db: Session, limit: int | None = None) -> list[ChurnRiskRea
         probabilities = model.predict_proba(frame)
         classes = list(model.classes_)
         positive_class_index = classes.index(1)
-        results = [
-            ChurnRiskRead(
+        results = []
+        for index, (client, features) in enumerate(rows):
+            probability = float(probabilities[index][positive_class_index])
+            risk_level, risk_signals, recommendation = build_retention_advice(features, probability)
+            results.append(ChurnRiskRead(
                 client_id=client.id,
                 full_name=client.full_name,
                 email=client.user.email,
-                churn_probability=float(probabilities[index][positive_class_index]),
-            )
-            for index, (client, _) in enumerate(rows)
-        ]
+                churn_probability=probability,
+                risk_level=risk_level,
+                risk_signals=risk_signals,
+                recommendation=recommendation,
+            ))
         results.sort(key=lambda result: (-result.churn_probability, result.client_id))
         return results[:limit] if limit is not None else results
     except HTTPException:

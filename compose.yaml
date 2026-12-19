@@ -8,6 +8,7 @@ services:
       - "8000:8000"
     volumes:
       - gymai-data:/data
+      - gymai-ml-artifacts:/ml/artifacts
 
   frontend:
     build:
@@ -21,3 +22,4 @@ services:
 
 volumes:
   gymai-data:
+  gymai-ml-artifacts:
