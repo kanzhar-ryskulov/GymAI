@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.database import create_tables
+from app.errors import install_error_handlers
 from app.routers.auth import router as auth_router
 from app.routers.analytics_results import router as analytics_results_router
 from app.routers.body_metrics import router as body_metrics_router
@@ -32,6 +33,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="GymAI API", version="0.1.0", lifespan=lifespan)
+install_error_handlers(app)
 app.include_router(health_router)
 app.include_router(auth_router)
 app.include_router(analytics_results_router)
