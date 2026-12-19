@@ -36,6 +36,17 @@ class Client(Base):
     memberships: Mapped[list["Membership"]] = relationship(back_populates="client")
 
 
+class TrainerClientAssignment(Base):
+    __tablename__ = "trainer_client_assignments"
+    __table_args__ = (UniqueConstraint("trainer_user_id", "client_id", name="uq_trainer_client_assignment"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    trainer_user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("clients.id", ondelete="CASCADE"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    client: Mapped[Client] = relationship()
+
+
 class MembershipType(Base):
     __tablename__ = "membership_types"
 
