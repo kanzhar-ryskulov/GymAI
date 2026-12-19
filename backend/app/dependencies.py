@@ -39,6 +39,12 @@ def require_admin(user: User = Depends(get_current_user)) -> User:
     return user
 
 
+def require_trainer_or_admin(user: User = Depends(get_current_user)) -> User:
+    if user.role not in {"admin", "trainer"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Trainer or administrator access required")
+    return user
+
+
 def get_current_client(user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> Client:
     if user.role != "client":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Client access required")

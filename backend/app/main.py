@@ -24,6 +24,7 @@ from app.routers.visits import router as visits_router
 from app.routers.visits import client_router as client_visits_router
 from app.routers.visits import admin_router as admin_visits_router
 from app.routers.workout_tracking import router as workout_tracking_router
+from app.routers.trainer import router as trainer_router
 
 
 @asynccontextmanager
@@ -54,3 +55,4 @@ app.include_router(body_metrics_router)
 app.include_router(client_body_metrics_router)
 app.include_router(client_visits_router)
 app.include_router(progress_router)
+app.include_router(trainer_router)
