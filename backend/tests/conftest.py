@@ -14,6 +14,8 @@ if str(BACKEND_ROOT) not in sys.path:
 from app import models  # noqa: E402,F401
 from app.database import Base, get_db  # noqa: E402
 from app.main import app  # noqa: E402
+from app.models import User  # noqa: E402
+from app.services.auth import create_access_token, hash_password  # noqa: E402
 
 
 @pytest.fixture
@@ -60,6 +62,9 @@ def api_client(session_factory):
         def post(self, path, **kwargs):
             return self.request("POST", path, **kwargs)
 
+        def patch(self, path, **kwargs):
+            return self.request("PATCH", path, **kwargs)
+
     client = APIClient()
     try:
         yield client
@@ -86,3 +91,19 @@ def register_user(api_client):
         )
 
     return register
+
+
+@pytest.fixture
+def admin_token(session_factory):
+    db = session_factory()
+    try:
+        admin = User(
+            email="admin@example.com",
+            password_hash=hash_password("StrongAdminPass123"),
+            role="admin",
+        )
+        db.add(admin)
+        db.commit()
+        return create_access_token(admin.id, admin.role)
+    finally:
+        db.close()
