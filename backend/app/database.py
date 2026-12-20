@@ -77,6 +77,12 @@ def _migrate_legacy_sqlite() -> None:
         if "is_active" not in membership_type_columns:
             connection.exec_driver_sql("ALTER TABLE membership_types ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT 1")
 
+        program_columns = {column["name"] for column in inspect(connection).get_columns("programs")}
+        if "assigned_by_user_id" not in program_columns:
+            connection.exec_driver_sql(
+                "ALTER TABLE programs ADD COLUMN assigned_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL"
+            )
+
         visit_columns = {column["name"] for column in inspect(connection).get_columns("visits")}
         metric_columns = {column["name"] for column in inspect(connection).get_columns("body_metrics")}
         if "created_by" not in visit_columns:

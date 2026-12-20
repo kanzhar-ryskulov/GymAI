@@ -1,14 +1,18 @@
 from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import or_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.database import get_db
 from app.dependencies import require_admin, require_trainer_or_admin
-from app.models import BodyMetric, Client, TrainerClientAssignment, User, Visit, WorkoutCompletion
+from app.models import (
+    BodyMetric, Client, ClientTrainingSchedule, Exercise, MealPlan, Program,
+    TrainerClientAssignment, User, Visit, WorkoutCompletion, WorkoutDay, WorkoutItem,
+)
+from app.schemas.program import MealPlanRead, ProgramRead
 from app.services.auth import hash_password
 
 router = APIRouter(tags=["trainer assistant"])
@@ -24,9 +28,104 @@ class AssignmentCreate(BaseModel):
     client_id: int = Field(gt=0)
 
 
+class WorkoutExerciseAssignment(BaseModel):
+    name: str = Field(min_length=2, max_length=160)
+    muscle_group: str = Field(default="Общее", min_length=2, max_length=80)
+    description: str = Field(default="", max_length=1000)
+    sets: int = Field(default=3, ge=1, le=20)
+    repetitions: int = Field(default=10, ge=1, le=100)
+    rest_seconds: int = Field(default=60, ge=0, le=900)
+
+    @field_validator("name", "muscle_group")
+    @classmethod
+    def strip_required_text(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("This field cannot be blank")
+        return value
+
+
+class WorkoutDayAssignment(BaseModel):
+    day_of_week: int = Field(ge=1, le=7)
+    title: str = Field(min_length=2, max_length=120)
+    exercises: list[WorkoutExerciseAssignment] = Field(min_length=1, max_length=20)
+
+    @field_validator("title")
+    @classmethod
+    def strip_day_title(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Workout title cannot be blank")
+        return value
+
+
+class TrainerWorkoutPlan(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    days: list[WorkoutDayAssignment] = Field(min_length=1, max_length=7)
+
+    @field_validator("name")
+    @classmethod
+    def strip_plan_name(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Plan name cannot be blank")
+        return value
+
+    @model_validator(mode="after")
+    def unique_weekdays(self):
+        weekdays = [day.day_of_week for day in self.days]
+        if len(set(weekdays)) != len(weekdays):
+            raise ValueError("A workout can only be assigned once per weekday")
+        return self
+
+
+class TrainerMealPlan(BaseModel):
+    calories: int = Field(ge=500, le=10000)
+    protein_grams: float = Field(ge=0, le=500)
+    fat_grams: float = Field(ge=0, le=500)
+    carbs_grams: float = Field(ge=0, le=1000)
+    menu_example: str = Field(min_length=3, max_length=5000)
+
+    @field_validator("menu_example")
+    @classmethod
+    def strip_menu(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Menu cannot be blank")
+        return value
+
+
 def _trainer_client(client: Client) -> dict:
     return {"id": client.id, "full_name": client.full_name, "goal": client.goal,
             "level": client.level, "days_per_week": client.days_per_week}
+
+
+def _require_assigned_client(client_id: int, user: User, db: Session) -> Client:
+    client = db.get(Client, client_id)
+    if client is None:
+        raise HTTPException(status_code=404, detail="Client not found")
+    if user.role == "trainer":
+        assignment = db.query(TrainerClientAssignment.id).filter_by(
+            trainer_user_id=user.id, client_id=client_id
+        ).first()
+        if assignment is None:
+            raise HTTPException(status_code=403, detail="This client is not assigned to you")
+    return client
+
+
+def _active_program_query(db: Session):
+    return db.query(Program).options(
+        selectinload(Program.workout_days)
+        .selectinload(WorkoutDay.workout_items)
+        .selectinload(WorkoutItem.exercise),
+        selectinload(Program.meal_plans),
+    )
+
+
+def _active_client_program(db: Session, client_id: int) -> Program | None:
+    return (_active_program_query(db)
+            .filter(Program.client_id == client_id, Program.is_active.is_(True))
+            .order_by(Program.version.desc(), Program.id.desc()).first())
 
 
 @router.post("/admin/trainers", status_code=status.HTTP_201_CREATED)
@@ -143,3 +242,122 @@ def trainer_assistant(client_id: int, user: User = Depends(require_trainer_or_ad
         "signals": [signal], "recommendation": suggestion,
         "disclaimer": "Это подсказка по данным GymAI, а не медицинское заключение. Решение о нагрузке принимает тренер вместе с клиентом.",
     }
+
+
+@router.get("/trainer/clients/{client_id}/plan", response_model=ProgramRead | None)
+def get_trainer_client_plan(
+    client_id: int,
+    user: User = Depends(require_trainer_or_admin),
+    db: Session = Depends(get_db),
+):
+    _require_assigned_client(client_id, user, db)
+    return _active_client_program(db, client_id)
+
+
+@router.put("/trainer/clients/{client_id}/workout-plan", response_model=ProgramRead)
+def assign_workout_plan(
+    client_id: int,
+    payload: TrainerWorkoutPlan,
+    user: User = Depends(require_trainer_or_admin),
+    db: Session = Depends(get_db),
+):
+    client = _require_assigned_client(client_id, user, db)
+    previous_programs = db.query(Program).filter(Program.client_id == client_id).all()
+    version = max((program.version for program in previous_programs), default=0) + 1
+    preserved_meals = []
+    for previous in previous_programs:
+        if previous.is_active:
+            previous.is_active = False
+            preserved_meals.extend(
+                (meal.calories, meal.protein_grams, meal.fat_grams, meal.carbs_grams, meal.menu_example)
+                for meal in db.query(MealPlan).filter(MealPlan.program_id == previous.id).all()
+            )
+
+    program = Program(
+        client_id=client.id,
+        name=payload.name,
+        goal=client.goal,
+        fitness_level=client.level,
+        version=version,
+        is_active=True,
+        assigned_by_user_id=user.id,
+    )
+    db.add(program)
+    db.flush()
+    for day in sorted(payload.days, key=lambda item: item.day_of_week):
+        workout_day = WorkoutDay(program_id=program.id, day_of_week=day.day_of_week, title=day.title.strip())
+        db.add(workout_day)
+        db.flush()
+        for item in day.exercises:
+            exercise_name = item.name.strip()
+            exercise = db.query(Exercise).filter(Exercise.name == exercise_name).first()
+            if exercise is None:
+                exercise = Exercise(
+                    name=exercise_name,
+                    muscle_group=item.muscle_group.strip(),
+                    difficulty=client.level,
+                    description=item.description.strip(),
+                )
+                db.add(exercise)
+                db.flush()
+            db.add(WorkoutItem(
+                workout_day_id=workout_day.id,
+                exercise_id=exercise.id,
+                sets=item.sets,
+                repetitions=item.repetitions,
+                rest_seconds=item.rest_seconds,
+            ))
+    for calories, protein, fat, carbs, menu in preserved_meals:
+        db.add(MealPlan(
+            program_id=program.id, calories=calories, protein_grams=protein,
+            fat_grams=fat, carbs_grams=carbs, menu_example=menu,
+        ))
+
+    # Training days and the client's weekly target stay in sync with the assigned plan.
+    client.days_per_week = len(payload.days)
+    weekdays = sorted(day.day_of_week for day in payload.days)
+    schedule = db.query(ClientTrainingSchedule).filter_by(client_id=client_id).one_or_none()
+    if schedule is None:
+        db.add(ClientTrainingSchedule(client_id=client_id, weekdays=weekdays))
+    else:
+        schedule.weekdays = weekdays
+    db.commit()
+    return _active_client_program(db, client_id)
+
+
+@router.put("/trainer/clients/{client_id}/meal-plan", response_model=MealPlanRead)
+def assign_meal_plan(
+    client_id: int,
+    payload: TrainerMealPlan,
+    user: User = Depends(require_trainer_or_admin),
+    db: Session = Depends(get_db),
+):
+    client = _require_assigned_client(client_id, user, db)
+    program = _active_client_program(db, client_id)
+    if program is None:
+        latest = db.query(Program).filter(Program.client_id == client_id).order_by(Program.version.desc()).first()
+        program = Program(
+            client_id=client_id,
+            name="План тренера",
+            goal=client.goal,
+            fitness_level=client.level,
+            version=(latest.version + 1) if latest else 1,
+            is_active=True,
+            assigned_by_user_id=user.id,
+        )
+        db.add(program)
+        db.flush()
+    else:
+        program.assigned_by_user_id = user.id
+
+    meal = (db.query(MealPlan).filter(MealPlan.program_id == program.id)
+            .order_by(MealPlan.id.desc()).first())
+    if meal is None:
+        meal = MealPlan(program_id=program.id, **payload.model_dump())
+        db.add(meal)
+    else:
+        for field, value in payload.model_dump().items():
+            setattr(meal, field, value)
+    db.commit()
+    db.refresh(meal)
+    return meal

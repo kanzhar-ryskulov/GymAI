@@ -168,6 +168,7 @@ class Program(Base):
     fitness_level: Mapped[str] = mapped_column(String(32))
     version: Mapped[int] = mapped_column(Integer, default=1)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    assigned_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     client: Mapped[Client] = relationship()
     workout_days: Mapped[list["WorkoutDay"]] = relationship(back_populates="program", cascade="all, delete-orphan")
