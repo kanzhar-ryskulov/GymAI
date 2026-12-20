@@ -53,6 +53,7 @@ class ProgramRead(BaseModel):
     fitness_level: str
     version: int
     is_active: bool
+    assigned_by_user_id: int | None = None
     created_at: datetime
     workout_days: list[WorkoutDayRead]
     meal_plans: list[MealPlanRead]
