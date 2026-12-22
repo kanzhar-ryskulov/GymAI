@@ -134,6 +134,33 @@ python backend/scripts/segment_clients.py
 
 В Docker Compose каталог `ml/artifacts` хранится в постоянном томе `gymai-ml-artifacts`. Пересчитать сегменты по текущей базе контейнера можно командой `docker compose exec backend python /app/scripts/segment_clients.py`.
 
+### Локальный помощник тренера на Ollama
+
+Backend отправляет в Ollama только цель и уровень клиента, числа по тренировкам, посещениям, заданиям и изменению веса. Имя и почта не передаются. Если модель недоступна, помощник показывает резервную рекомендацию по правилам. В интерфейсе источник ответа помечен как `Ollama` или `Резервные правила`.
+
+Для Docker Compose на Linux backend обращается к Ollama на хосте через `host.docker.internal`. Если Ollama установлена как systemd-служба, разреши ей слушать Docker-интерфейс:
+
+```bash
+sudo systemctl edit ollama
+```
+
+Добавь в открывшийся файл:
+
+```ini
+[Service]
+Environment="OLLAMA_HOST=0.0.0.0:11434"
+```
+
+Затем сохрани и выполни:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl restart ollama
+docker compose up --build -d
+```
+
+Ollama API не требует ключа, поэтому ограничь доступ к порту `11434` доверенной локальной сетью или Docker-интерфейсом. Модель можно проверить командой `ollama list`; backend использует `qwen3:4b-instruct` по умолчанию. Настройки задаются `OLLAMA_BASE_URL` и `OLLAMA_MODEL` в Compose.
+
 ### Результаты ML через API
 
 После подготовки базы и создания артефактов администраторам доступны:

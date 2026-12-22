@@ -192,6 +192,7 @@
 .trainer-metric strong small { color: #8a9085; font: 600 10px 'DM Sans', sans-serif; }
 .trainer-advice { margin: 17px 20px 20px; border: 1px solid #e7edd9; border-radius: 14px; padding: 19px; background: #f8faf3; }
 .trainer-advice-title { display: flex; align-items: center; gap: 9px; margin-bottom: 12px; }
+.trainer-advice-title small { margin-left: auto; color: #77816a; font-size: 9px; }
 .trainer-advice-icon { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 10px; color: #45552a; background: #dff28f; }
 .trainer-advice-title strong { font: 700 12px Manrope, sans-serif; }
 .trainer-advice p { margin: 0; color: #59614e; font-size: 12px; line-height: 1.7; }
