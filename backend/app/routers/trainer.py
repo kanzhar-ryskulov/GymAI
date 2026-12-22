@@ -9,11 +9,12 @@ from sqlalchemy.orm import Session, selectinload
 from app.database import get_db
 from app.dependencies import require_admin, require_trainer_or_admin
 from app.models import (
-    BodyMetric, Client, ClientTrainingSchedule, Exercise, MealPlan, Program,
+    BodyMetric, Client, ClientTrainingSchedule, Exercise, MealPlan, Program, Task,
     TrainerClientAssignment, User, Visit, WorkoutCompletion, WorkoutDay, WorkoutItem,
 )
 from app.schemas.program import MealPlanRead, ProgramRead
 from app.services.auth import hash_password
+from app.services.trainer_assistant import OLLAMA_MODEL, generate_trainer_recommendation
 
 router = APIRouter(tags=["trainer assistant"])
 
@@ -221,8 +222,20 @@ def trainer_assistant(client_id: int, user: User = Depends(require_trainer_or_ad
     visits = db.query(Visit).filter(Visit.client_id == client_id, Visit.visited_at >= since).count()
     metrics = db.query(BodyMetric).filter(BodyMetric.client_id == client_id).order_by(
         BodyMetric.measured_at.desc(), BodyMetric.id.desc()).limit(2).all()
+    tasks = db.query(Task).filter(
+        Task.client_id == client_id,
+        Task.week_start >= since,
+        Task.week_start <= date.today(),
+    ).all()
     expected = client.days_per_week * 4
     adherence = round(min(100, workouts * 100 / expected)) if expected else 0
+    completed_tasks = sum(task.is_completed for task in tasks)
+    task_adherence = round(completed_tasks * 100 / len(tasks)) if tasks else None
+    weight_change = (
+        round(metrics[0].weight_kg - metrics[1].weight_kg, 1)
+        if len(metrics) > 1
+        else None
+    )
     if workouts == 0:
         suggestion = "Свяжитесь с клиентом и уточните, что мешает начать или продолжать тренировки. Предложите согласовать простой план на ближайшую неделю."
         signal = "За последние 28 дней тренировки не отмечены."
@@ -232,14 +245,49 @@ def trainer_assistant(client_id: int, user: User = Depends(require_trainer_or_ad
     else:
         suggestion = "Отметьте стабильность клиента и обсудите постепенное изменение нагрузки с учётом самочувствия и техники."
         signal = f"Выполнено {workouts} тренировок за 28 дней; посещений зала за этот период: {visits}."
+    signals = [signal]
+    if tasks:
+        signals.append(f"Выполнено заданий: {completed_tasks} из {len(tasks)} за последние 28 дней.")
+        if task_adherence is not None and task_adherence < 50:
+            suggestion += " Уточните, посильны ли текущие задания и удобно ли клиенту их выполнять."
+    else:
+        signals.append("За последние 28 дней назначенных заданий не найдено.")
+    if weight_change is not None:
+        direction = "увеличился" if weight_change > 0 else "уменьшился" if weight_change < 0 else "не изменился"
+        signals.append(f"Вес {direction} на {abs(weight_change):.1f} кг между последними замерами.")
     if not metrics:
         suggestion += " Предложите записать текущий вес, если это соответствует цели клиента."
+    elif len(metrics) == 1:
+        suggestion += " Для оценки динамики можно добавить следующий замер веса, если это соответствует цели клиента."
+
+    context = {
+        "goal": client.goal,
+        "fitness_level": client.level,
+        "weekly_workout_target": client.days_per_week,
+        "completed_workouts_last_28_days": workouts,
+        "expected_workouts_last_28_days": expected,
+        "workout_adherence_percent": adherence,
+        "gym_visits_last_28_days": visits,
+        "assigned_tasks_last_28_days": len(tasks),
+        "completed_tasks_last_28_days": completed_tasks,
+        "task_adherence_percent": task_adherence,
+        "latest_weight_kg": metrics[0].weight_kg if metrics else None,
+        "previous_weight_kg": metrics[1].weight_kg if len(metrics) > 1 else None,
+        "weight_change_since_previous_measurement_kg": weight_change,
+    }
+    ai_advice = generate_trainer_recommendation(context)
     return {
         "client": _trainer_client(client), "period_days": 28, "completed_workouts": workouts,
         "expected_workouts": expected, "adherence_percent": adherence, "gym_visits": visits,
         "latest_weight_kg": metrics[0].weight_kg if metrics else None,
         "previous_weight_kg": metrics[1].weight_kg if len(metrics) > 1 else None,
-        "signals": [signal], "recommendation": suggestion,
+        "weight_change_kg": weight_change,
+        "assigned_tasks": len(tasks), "completed_tasks": completed_tasks,
+        "task_adherence_percent": task_adherence,
+        "signals": ai_advice.signals if ai_advice else signals,
+        "recommendation": ai_advice.recommendation if ai_advice else suggestion,
+        "assistant_source": "ollama" if ai_advice else "rules",
+        "assistant_model": OLLAMA_MODEL if ai_advice else None,
         "disclaimer": "Это подсказка по данным GymAI, а не медицинское заключение. Решение о нагрузке принимает тренер вместе с клиентом.",
     }
 
