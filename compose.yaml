@@ -19,11 +19,28 @@ services:
       context: ./frontend
     environment:
       VITE_API_PROXY_TARGET: http://backend:8000
+      CHOKIDAR_USEPOLLING: "true"
     depends_on:
       - backend
     ports:
       - "5173:5173"
+    volumes:
+      - ./frontend:/app
+      - gymai-frontend-node-modules:/app/node_modules
+
+  mobile:
+    build:
+      context: ./mobile
+    depends_on:
+      - backend
+    ports:
+      - "5174:5174"
+    volumes:
+      - ./mobile/lib:/app/lib
+      - ./mobile/pubspec.yaml:/app/pubspec.yaml
+      - ./mobile/build:/app/build
 
 volumes:
   gymai-data:
   gymai-ml-artifacts:
+  gymai-frontend-node-modules:
